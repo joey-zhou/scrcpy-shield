@@ -1,0 +1,21 @@
+[package]
+name = "scrcpy-shield"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+authors = ["JoeyZhou"]
+license = "Apache-2.0"
+description = "Lightweight Rust security firewall, MCP gateway, and 60fps browser WebCodecs HUD for Android AI screen agents over scrcpy."
+repository = "https://github.com/joey-zhou/scrcpy-shield"
+keywords = ["scrcpy", "android", "mcp", "security", "firewall"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+# Core dependencies (tokio, axum, serde, ort) are added from crates.io as milestones land.
+
+[profile.release]
+lto = true
+strip = true
+opt-level = "z"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,37 @@
+# Local agent instructions and plans (never commit)
+AGENTS.md
+PLAN.md
+
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+Cargo.lock
+
+# Node / Web HUD
+node_modules/
+**/node_modules/
+web/dist/
+dist/
+.vite/
+*.local
+
+# Secrets & local runtime files
+.env
+.env.*
+*.token
+*.key
+*.pem
+models/
+data/
+logs/
+*.onnx
+*.h264
+*.mp4
+*.png
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
