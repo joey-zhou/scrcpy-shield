@@ -1,0 +1,636 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { ScrcpyWebCodecsPlayer } from "./decoder";
+import type {
+  AuditEntry,
+  PendingApprovalView,
+  PrunedUiTree,
+  ServerWsEvent,
+  StatusResponse,
+  UiNode,
+  VaultState,
+} from "./types";
+
+const TOKEN_STORAGE_KEY = "scrcpy_shield_bearer_token";
+
+const token = ref<string>("");
+const tokenInput = ref<string>("");
+const authError = ref<string>("");
+const authenticated = ref<boolean>(false);
+
+const status = ref<StatusResponse | null>(null);
+const vault = ref<VaultState>({
+  blocked: true,
+  foreground_package: null,
+  foreground_activity: null,
+  matched_rule: null,
+  reason: "unknown_foreground_package",
+});
+const uiTree = ref<PrunedUiTree | null>(null);
+const showOverlay = ref<boolean>(true);
+const pendingApprovals = ref<PendingApprovalView[]>([]);
+const auditEntries = ref<AuditEntry[]>([]);
+
+const liveFps = ref<number>(0);
+const streamWidth = ref<number>(1080);
+const streamHeight = ref<number>(1920);
+const streamCodec = ref<string>("h264");
+const videoConnected = ref<boolean>(false);
+const eventsConnected = ref<boolean>(false);
+const decoderError = ref<string>("");
+const actionFeedback = ref<string>("");
+const urlInput = ref<string>("https://github.com/joey-zhou/scrcpy-shield");
+const loadingTree = ref<boolean>(false);
+const nowMs = ref<number>(Date.now());
+
+const canvasRef = ref<HTMLCanvasElement | null>(null);
+let player: ScrcpyWebCodecsPlayer | null = null;
+let videoWs: WebSocket | null = null;
+let eventsWs: WebSocket | null = null;
+let reconnectTimer: number | null = null;
+let clockTimer: number | null = null;
+
+const webCodecsSupported = ScrcpyWebCodecsPlayer.isSupported();
+
+const activeApproval = computed<PendingApprovalView | null>(
+  () => pendingApprovals.value[0] ?? null,
+);
+
+const approvalRemainingSec = computed<number>(() => {
+  if (!activeApproval.value) return 0;
+  return Math.max(0, Math.ceil((activeApproval.value.expires_at_ms - nowMs.value) / 1000));
+});
+
+const crosshairPos = computed(() => {
+  const apr = activeApproval.value;
+  if (!apr || apr.screen_width <= 0 || apr.screen_height <= 0) return null;
+  const xPct = Math.min(100, Math.max(0, (apr.x / apr.screen_width) * 100));
+  const yPct = Math.min(100, Math.max(0, (apr.y / apr.screen_height) * 100));
+  return { xPct, yPct };
+});
+
+function readTokenFromHash(): string {
+  const hash = window.location.hash;
+  if (hash.startsWith("#token=")) {
+    const extracted = decodeURIComponent(hash.slice("#token=".length)).trim();
+    // Strip bearer token from the address bar immediately to avoid accidental leakage.
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    return extracted;
+  }
+  return sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
+}
+
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers ?? {});
+  headers.set("Authorization", `Bearer ${token.value}`);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return fetch(path, { ...init, headers });
+}
+
+async function unlockWithToken(rawToken: string): Promise<void> {
+  const clean = rawToken.trim();
+  if (!clean) {
+    authError.value = "Bearer token is required.";
+    return;
+  }
+  authError.value = "";
+  token.value = clean;
+  try {
+    const resp = await apiFetch("/api/status");
+    if (resp.status === 401) {
+      authError.value = "Invalid Bearer token. Copy the token printed by `scrcpy-shield serve`.";
+      authenticated.value = false;
+      return;
+    }
+    const data = (await resp.json()) as StatusResponse;
+    applyStatus(data);
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, clean);
+    authenticated.value = true;
+    connectSockets();
+  } catch (err) {
+    authError.value = `Failed to reach gateway: ${String(err)}`;
+  }
+}
+
+function applyStatus(data: StatusResponse): void {
+  status.value = data;
+  if (data.session) {
+    vault.value = data.session.vault;
+    if (data.session.width > 0 && data.session.height > 0) {
+      streamWidth.value = data.session.width;
+      streamHeight.value = data.session.height;
+    }
+    if (data.session.codec) {
+      streamCodec.value = data.session.codec;
+    }
+  }
+  pendingApprovals.value = data.pending_approvals;
+  auditEntries.value = [...data.recent_audit].reverse();
+}
+
+function wsOrigin(): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}`;
+}
+
+function initPlayer(): void {
+  if (!canvasRef.value) return;
+  if (player) {
+    player.destroy();
+  }
+  player = new ScrcpyWebCodecsPlayer(canvasRef.value, {
+    onMeta(codec, width, height) {
+      streamCodec.value = codec;
+      streamWidth.value = width;
+      streamHeight.value = height;
+    },
+    onFps(fps) {
+      liveFps.value = fps;
+    },
+    onVaultBlank() {
+      liveFps.value = 0;
+    },
+    onError(msg) {
+      decoderError.value = msg;
+    },
+  });
+}
+
+function connectSockets(): void {
+  closeSockets();
+  setTimeout(() => {
+    initPlayer();
+    openEventsWs();
+    openVideoWs();
+  }, 30);
+}
+
+function openEventsWs(): void {
+  const url = `${wsOrigin()}/ws/events?token=${encodeURIComponent(token.value)}`;
+  eventsWs = new WebSocket(url);
+  eventsWs.onopen = () => {
+    eventsConnected.value = true;
+  };
+  eventsWs.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data as string) as ServerWsEvent;
+      handleServerEvent(msg);
+    } catch {
+      // Ignore malformed frames.
+    }
+  };
+  eventsWs.onclose = () => {
+    eventsConnected.value = false;
+    scheduleReconnect();
+  };
+}
+
+function openVideoWs(): void {
+  const url = `${wsOrigin()}/ws/video?token=${encodeURIComponent(token.value)}`;
+  videoWs = new WebSocket(url);
+  videoWs.binaryType = "arraybuffer";
+  videoWs.onopen = () => {
+    videoConnected.value = true;
+    decoderError.value = "";
+  };
+  videoWs.onmessage = (ev) => {
+    if (ev.data instanceof ArrayBuffer) {
+      player?.handleBinaryFrame(ev.data);
+    }
+  };
+  videoWs.onclose = () => {
+    videoConnected.value = false;
+    liveFps.value = 0;
+    scheduleReconnect();
+  };
+}
+
+function scheduleReconnect(): void {
+  if (!authenticated.value || reconnectTimer !== null) return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = null;
+    if (authenticated.value && (!eventsConnected.value || !videoConnected.value)) {
+      connectSockets();
+    }
+  }, 1500);
+}
+
+function closeSockets(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  eventsWs?.close();
+  videoWs?.close();
+  eventsWs = null;
+  videoWs = null;
+}
+
+function handleServerEvent(ev: ServerWsEvent): void {
+  if (ev.type === "init") {
+    applyStatus(ev.status);
+    uiTree.value = ev.ui_tree;
+  } else if (ev.type === "vault_changed") {
+    vault.value = ev.vault;
+    if (ev.vault.blocked) {
+      uiTree.value = null;
+      player?.clearCanvas();
+    }
+  } else if (ev.type === "approval") {
+    if (ev.event.kind === "requested") {
+      pendingApprovals.value = [
+        ...pendingApprovals.value.filter((a) => a.id !== ev.event.approval.id),
+        ev.event.approval,
+      ];
+    } else {
+      const resolvedId = ev.event.id;
+      pendingApprovals.value = pendingApprovals.value.filter((a) => a.id !== resolvedId);
+    }
+  } else if (ev.type === "audit") {
+    auditEntries.value = [ev.entry, ...auditEntries.value].slice(0, 120);
+  } else if (ev.type === "ui_tree_updated") {
+    uiTree.value = ev.ui_tree;
+  }
+}
+
+async function resolveApproval(decision: "allow" | "deny"): Promise<void> {
+  const current = activeApproval.value;
+  if (!current) return;
+  try {
+    await apiFetch(`/api/approvals/${encodeURIComponent(current.id)}`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    });
+  } catch (err) {
+    actionFeedback.value = `Approval error: ${String(err)}`;
+  }
+}
+
+async function refreshUiTree(): Promise<void> {
+  loadingTree.value = true;
+  actionFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/ui-tree");
+    const data = await resp.json();
+    if (!resp.ok) {
+      actionFeedback.value = data.error ?? "Failed to capture UI tree";
+    } else {
+      uiTree.value = data.ui_tree as PrunedUiTree;
+    }
+  } catch (err) {
+    actionFeedback.value = String(err);
+  } finally {
+    loadingTree.value = false;
+  }
+}
+
+async function tapNode(node: UiNode): Promise<void> {
+  actionFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/actions/tap", {
+      method: "POST",
+      body: JSON.stringify({ node_id: node.id }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      actionFeedback.value = `${data.code ?? "BLOCKED"}: ${data.error ?? "rejected"}`;
+    }
+  } catch (err) {
+    actionFeedback.value = String(err);
+  }
+}
+
+async function onCanvasClick(ev: MouseEvent): Promise<void> {
+  if (vault.value.blocked || !canvasRef.value) return;
+  const rect = canvasRef.value.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const x = Math.round(((ev.clientX - rect.left) / rect.width) * streamWidth.value);
+  const y = Math.round(((ev.clientY - rect.top) / rect.height) * streamHeight.value);
+  await triggerCoordinateTap(x, y, "Manual Canvas Tap", false);
+}
+
+async function triggerDemoCrosshair(): Promise<void> {
+  const x = Math.round(streamWidth.value / 2);
+  const y = Math.round(streamHeight.value * 0.72);
+  await triggerCoordinateTap(x, y, "模拟高危按钮：确认支付 / Send", true);
+}
+
+async function triggerCoordinateTap(
+  x: number,
+  y: number,
+  label: string,
+  forceApproval: boolean,
+): Promise<void> {
+  actionFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/actions/tap", {
+      method: "POST",
+      body: JSON.stringify({ x, y, label, force_approval: forceApproval }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      actionFeedback.value = `${data.code ?? "BLOCKED"}: ${data.error ?? "rejected"}`;
+    }
+  } catch (err) {
+    actionFeedback.value = String(err);
+  }
+}
+
+async function sendKey(keycode: number): Promise<void> {
+  actionFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/actions/key", {
+      method: "POST",
+      body: JSON.stringify({ keycode }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      actionFeedback.value = `${data.code ?? "BLOCKED"}: ${data.error ?? "rejected"}`;
+    }
+  } catch (err) {
+    actionFeedback.value = String(err);
+  }
+}
+
+async function submitOpenUrl(): Promise<void> {
+  actionFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/actions/open-url", {
+      method: "POST",
+      body: JSON.stringify({ url: urlInput.value }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      actionFeedback.value = `${data.code ?? "BLOCKED"}: ${data.error ?? "rejected"}`;
+    } else {
+      actionFeedback.value = `Opened ${data.url}`;
+    }
+  } catch (err) {
+    actionFeedback.value = String(err);
+  }
+}
+
+function boxStyle(b: { x: number; y: number; width: number; height: number }) {
+  const w = Math.max(1, streamWidth.value);
+  const h = Math.max(1, streamHeight.value);
+  return {
+    left: `${(b.x / w) * 100}%`,
+    top: `${(b.y / h) * 100}%`,
+    width: `${(b.width / w) * 100}%`,
+    height: `${(b.height / h) * 100}%`,
+  };
+}
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], { hour12: false });
+}
+
+function onKeyDown(ev: KeyboardEvent): void {
+  if (!activeApproval.value) return;
+  const tag = (ev.target as HTMLElement | null)?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  if (ev.code === "Space") {
+    ev.preventDefault();
+    void resolveApproval("allow");
+  } else if (ev.code === "Escape") {
+    ev.preventDefault();
+    void resolveApproval("deny");
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeyDown);
+  clockTimer = window.setInterval(() => {
+    nowMs.value = Date.now();
+  }, 250);
+
+  const initialToken = readTokenFromHash();
+  if (initialToken) {
+    tokenInput.value = initialToken;
+    void unlockWithToken(initialToken);
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeyDown);
+  if (clockTimer !== null) clearInterval(clockTimer);
+  closeSockets();
+  player?.destroy();
+});
+</script>
+
+<template>
+  <div v-if="!authenticated" class="auth-gate">
+    <div class="auth-card">
+      <h1>scrcpy-shield HUD</h1>
+      <p>
+        Loopback security gateway requires your 32-byte session Bearer Token. Open the
+        <code>HUD URL</code> printed by <code>scrcpy-shield serve</code> or paste the token below.
+      </p>
+      <form class="auth-form" @submit.prevent="unlockWithToken(tokenInput)">
+        <input
+          v-model="tokenInput"
+          type="password"
+          placeholder="Paste 64-char Bearer Token..."
+          autocomplete="off"
+        />
+        <button class="primary" type="submit">Unlock</button>
+      </form>
+      <p v-if="authError" class="toast">{{ authError }}</p>
+    </div>
+  </div>
+
+  <div v-else class="hud-layout">
+    <main class="stage-col">
+      <header class="topbar">
+        <div class="brand">
+          <span
+            class="shield-dot"
+            :class="{ blocked: vault.blocked, pending: !vault.blocked && !!activeApproval }"
+          />
+          <span>scrcpy-shield</span>
+          <span class="pill">{{ status?.version ?? "0.1.0" }}</span>
+        </div>
+        <div class="pill-row">
+          <span class="pill" :class="vault.blocked ? 'danger' : 'safe'">
+            {{
+              vault.blocked
+                ? `VAULT BLOCKED · ${vault.foreground_package ?? "UNKNOWN"}`
+                : `PROTECTED · ${vault.foreground_package ?? "READY"}`
+            }}
+          </span>
+          <span class="pill">{{ streamCodec.toUpperCase() }} {{ streamWidth }}x{{ streamHeight }}</span>
+          <span class="pill safe">{{ liveFps }} FPS</span>
+          <span class="pill">WS {{ videoConnected && eventsConnected ? "LIVE" : "SYNCING" }}</span>
+        </div>
+      </header>
+
+      <div v-if="activeApproval" class="approval-banner">
+        <div class="approval-info">
+          <div class="approval-title">
+            RED-CROSSHAIR APPROVAL · {{ activeApproval.label ?? activeApproval.action }}
+          </div>
+          <div class="approval-meta">
+            ({{ activeApproval.x }}, {{ activeApproval.y }}) · {{ activeApproval.reason }} · Auto-DENY in
+            {{ approvalRemainingSec }}s
+          </div>
+        </div>
+        <div class="approval-actions">
+          <button class="primary" @click="resolveApproval('allow')">Space · Allow Once</button>
+          <button class="danger" @click="resolveApproval('deny')">Esc · Deny</button>
+        </div>
+      </div>
+
+      <section class="viewport-wrap">
+        <div
+          class="phone-frame"
+          :class="{ 'vault-active': vault.blocked, 'approval-active': !!activeApproval }"
+        >
+          <canvas ref="canvasRef" class="phone-canvas" @click="onCanvasClick" />
+
+          <!-- Compressed Accessibility Tree Green/Amber Numbered Boxes -->
+          <div v-if="showOverlay && !vault.blocked && uiTree" class="overlay-layer">
+            <div
+              v-for="node in uiTree.nodes"
+              :key="node.id"
+              class="ui-box"
+              :class="{ risky: node.requires_approval }"
+              :style="boxStyle(node.bounds)"
+              :title="`[${node.id}] ${node.label}`"
+              @click.stop="tapNode(node)"
+            >
+              <span class="ui-badge">[{{ node.id }}]</span>
+            </div>
+          </div>
+
+          <!-- Red Crosshair Approval Reticle -->
+          <div v-if="activeApproval && crosshairPos && !vault.blocked" class="crosshair-layer">
+            <div class="crosshair-h" :style="{ top: `${crosshairPos.yPct}%` }" />
+            <div class="crosshair-v" :style="{ left: `${crosshairPos.xPct}%` }" />
+            <div
+              class="crosshair-reticle"
+              :style="{ left: `${crosshairPos.xPct}%`, top: `${crosshairPos.yPct}%` }"
+            />
+            <div
+              v-if="activeApproval.bounds"
+              class="crosshair-box"
+              :style="boxStyle(activeApproval.bounds)"
+            />
+          </div>
+
+          <!-- Fail-Closed Protected App Vault Blackout Mask -->
+          <div v-if="vault.blocked" class="vault-mask">
+            <div class="vault-icon">&#x1F6E1;</div>
+            <h2>PROTECTED APP VAULT ACTIVE</h2>
+            <code>{{ vault.foreground_package ?? "UNKNOWN FOREGROUND (FAIL-CLOSED)" }}</code>
+            <p v-if="vault.matched_rule">Matched vault rule: {{ vault.matched_rule }}</p>
+            <p>
+              Video frames are blanked before transport and all agent taps, text input, UI-tree
+              reads, and intents are hard-blocked.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <div v-if="!webCodecsSupported" class="toast">
+        Browser WebCodecs VideoDecoder is unavailable. Open in Chrome/Edge on http://127.0.0.1.
+      </div>
+      <div v-else-if="decoderError" class="toast">{{ decoderError }}</div>
+    </main>
+
+    <aside class="side-col">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Security &amp; Device</span>
+          <span class="pill">{{ status?.vault_rules ?? 0 }} vault rules</span>
+        </div>
+        <div class="kv-grid">
+          <span class="kv-k">Serial</span>
+          <span class="kv-v">{{ status?.session?.serial ?? "-" }}</span>
+          <span class="kv-k">Model</span>
+          <span class="kv-v">{{ status?.session?.device_name ?? status?.session?.model ?? "-" }}</span>
+          <span class="kv-k">Foreground</span>
+          <span class="kv-v">{{ vault.foreground_package ?? "<unknown>" }}</span>
+          <span class="kv-k">ONNX Slot</span>
+          <span class="kv-v">{{ status?.scanner_model_id ?? "joey-zhou/shield-onnx-bi" }}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Firewall &amp; Device Controls</span>
+        </div>
+        <div class="btn-grid">
+          <button class="primary" :disabled="loadingTree || vault.blocked" @click="refreshUiTree">
+            {{ loadingTree ? "Scanning..." : "Scan UI Tree" }}
+          </button>
+          <button @click="showOverlay = !showOverlay">
+            {{ showOverlay ? "Hide Boxes" : "Show Boxes" }}
+          </button>
+          <button class="warn" :disabled="vault.blocked" @click="triggerDemoCrosshair">
+            Test Red Crosshair
+          </button>
+          <button :disabled="vault.blocked" @click="sendKey(4)">Back (Key 4)</button>
+          <button :disabled="vault.blocked" @click="sendKey(3)">Home (Key 3)</button>
+          <button :disabled="vault.blocked" @click="sendKey(187)">Recents</button>
+        </div>
+
+        <form class="url-row" @submit.prevent="submitOpenUrl">
+          <input v-model="urlInput" type="text" placeholder="https://... or try tel:*#06#" />
+          <button type="submit">Open URL</button>
+        </form>
+        <div v-if="actionFeedback" class="toast">{{ actionFeedback }}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Compressed UI Tree</span>
+          <span v-if="uiTree" class="pill safe">
+            {{ uiTree.kept_nodes }}/{{ uiTree.total_raw_nodes }} (-{{ uiTree.reduction_percent }}%)
+          </span>
+        </div>
+        <div v-if="uiTree && uiTree.nodes.length > 0" class="tree-list">
+          <div
+            v-for="node in uiTree.nodes"
+            :key="node.id"
+            class="tree-item"
+            :class="{ risky: node.requires_approval }"
+            @click="tapNode(node)"
+          >
+            <span class="tree-label">
+              <span class="tree-id">[{{ node.id }}]</span>{{ node.label }}
+            </span>
+            <span class="pill">{{ node.requires_approval ? "GATE" : "SAFE" }}</span>
+          </div>
+        </div>
+        <div v-else style="font-size: 12px; color: var(--muted)">
+          Click "Scan UI Tree" to extract numbered interactive nodes and overlay them on the live
+          60fps stream.
+        </div>
+      </div>
+
+      <div class="card" style="flex: 1; min-height: 180px">
+        <div class="card-head">
+          <span class="card-title">Live Audit Timeline</span>
+          <span class="pill">{{ auditEntries.length }}</span>
+        </div>
+        <div class="audit-list">
+          <div
+            v-for="entry in auditEntries"
+            :key="entry.id"
+            class="audit-row"
+            :class="entry.severity"
+          >
+            <div class="audit-head">
+              <span>{{ entry.category.toUpperCase() }}</span>
+              <span>{{ formatTime(entry.timestamp_ms) }}</span>
+            </div>
+            <div>{{ entry.message }}</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</template>

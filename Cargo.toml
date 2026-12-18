@@ -10,8 +10,24 @@ repository = "https://github.com/joey-zhou/scrcpy-shield"
 keywords = ["scrcpy", "android", "mcp", "security", "firewall"]
 categories = ["command-line-utilities", "development-tools"]
 
+[features]
+default = []
+# Optional local ONNX prompt-injection classifier hook (joey-zhou/shield-onnx-bi) landed in Milestone 3.
+onnx = []
+
 [dependencies]
-# Core dependencies (tokio, axum, serde, ort) are added from crates.io as milestones land.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.3"
+quick-xml = { version = "0.37", default-features = false }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [profile.release]
 lto = true
