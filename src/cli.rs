@@ -27,6 +27,9 @@ pub struct ServeArgs {
     pub approval_timeout_secs: u64,
     pub extra_protected_packages: Vec<String>,
     pub approve_patterns: Vec<String>,
+    pub onnx_guard: bool,
+    pub onnx_endpoint: Option<String>,
+    pub onnx_threshold: Option<String>,
     pub token: Option<String>,
     pub auto_download_server: bool,
 }
@@ -45,6 +48,9 @@ impl Default for ServeArgs {
             approval_timeout_secs: DEFAULT_APPROVAL_TIMEOUT_SECS,
             extra_protected_packages: Vec::new(),
             approve_patterns: Vec::new(),
+            onnx_guard: false,
+            onnx_endpoint: None,
+            onnx_threshold: None,
             token: None,
             auto_download_server: true,
         }
@@ -174,6 +180,16 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
                 cfg.approve_patterns
                     .push(next_value(args, &mut i, "--approve-pattern")?);
             }
+            "--onnx-guard" => {
+                cfg.onnx_guard = true;
+            }
+            "--onnx-endpoint" => {
+                cfg.onnx_guard = true;
+                cfg.onnx_endpoint = Some(next_value(args, &mut i, "--onnx-endpoint")?);
+            }
+            "--onnx-threshold" => {
+                cfg.onnx_threshold = Some(next_value(args, &mut i, "--onnx-threshold")?);
+            }
             "--token" => {
                 cfg.token = Some(next_value(args, &mut i, "--token")?);
             }
@@ -250,6 +266,9 @@ pub fn print_help() {
     println!("  --approval-timeout <SECS>  Red-crosshair approval timeout before DENY (default: {DEFAULT_APPROVAL_TIMEOUT_SECS})");
     println!("  --protect <PKG_PREFIX>     Add a protected package/activity prefix to the Vault (repeatable)");
     println!("  --approve-pattern <REGEX>  Require red-crosshair approval on UI labels/IDs matching regex (repeatable)");
+    println!("  --onnx-guard               Enable optional loopback ONNX screen-injection sidecar (joey-zhou/shield-onnx-bi)");
+    println!("  --onnx-endpoint <URL>      Loopback ONNX sidecar URL (default: http://127.0.0.1:18090/scan)");
+    println!("  --onnx-threshold <0.1..1>  ONNX prompt-injection score threshold (default: 0.85)");
     println!("  --token <SECRET>           Override generated 32-byte Bearer Token (min 32 chars)");
     println!("  --no-download              Do not auto-download pinned upstream scrcpy-server if missing");
     println!("  --no-hud                   (`mcp` only) Disable companion browser HUD listener");

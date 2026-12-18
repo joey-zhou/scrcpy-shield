@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+            bin: scrcpy-shield
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: scrcpy-shield
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: scrcpy-shield
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: scrcpy-shield.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded Vue 3 WebCodecs HUD
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install musl tools on Linux
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Verify <8MB binary size gate and package (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          BIN_PATH="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          SIZE=$(wc -c < "$BIN_PATH")
+          echo "Binary size (${{ matrix.target }}): ${SIZE} bytes"
+          if [ "$SIZE" -ge 8388608 ]; then
+            echo "::error::Binary size ${SIZE} exceeds 8MB limit"
+            exit 1
+          fi
+          mkdir -p dist
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/scrcpy-shield-${{ matrix.target }}.tar.gz" "${{ matrix.bin }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "scrcpy-shield-${{ matrix.target }}.tar.gz" > "scrcpy-shield-${{ matrix.target }}.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "scrcpy-shield-${{ matrix.target }}.tar.gz" > "scrcpy-shield-${{ matrix.target }}.tar.gz.sha256")
+          fi
+
+      - name: Verify <8MB binary size gate and package (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $binPath = "target\${{ matrix.target }}\release\${{ matrix.bin }}"
+          $size = (Get-Item $binPath).Length
+          Write-Output "Binary size (${{ matrix.target }}): $size bytes"
+          if ($size -ge 8388608) {
+            Write-Error "Binary size $size exceeds 8MB limit"
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipPath = "dist\scrcpy-shield-${{ matrix.target }}.zip"
+          Compress-Archive -Path $binPath -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+          "$hash  scrcpy-shield-${{ matrix.target }}.zip`n" | Set-Content -NoNewline -Encoding Ascii "$zipPath.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scrcpy-shield-${{ matrix.target }}
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine SHA-256 checksums
+        run: |
+          cd artifacts
+          awk 1 *.sha256 > checksums.txt
+          rm -f *.sha256
+          cat checksums.txt
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

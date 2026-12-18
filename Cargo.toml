@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [features]
 default = []
-# Optional local ONNX prompt-injection classifier hook (joey-zhou/shield-onnx-bi) landed in Milestone 3.
+# Optional local ONNX prompt-injection classifier hook (joey-zhou/shield-onnx-bi).
 onnx = []
 
 [dependencies]

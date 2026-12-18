@@ -643,7 +643,7 @@ mod tests {
     use crate::policy::audit::AuditLog;
     use crate::policy::auth::BearerToken;
     use crate::policy::vault::ProtectedAppVault;
-    use crate::scanner::ReservedOnnxScanner;
+    use crate::scanner::ScreenInjectionScanner;
 
     fn test_state() -> (AppState, String) {
         let token = BearerToken::generate().expect("token");
@@ -655,7 +655,7 @@ mod tests {
             vault: ProtectedAppVault::new(&[]),
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
-            scanner: Arc::new(ReservedOnnxScanner),
+            scanner: Arc::new(ScreenInjectionScanner::default()),
             session: None,
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,

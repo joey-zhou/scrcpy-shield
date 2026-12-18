@@ -1,143 +1,143 @@
+<div align="center">
+
 # scrcpy-shield
 
-<p align="center">
-  <strong>面向 Android 真机 AI 控屏 Agent 的轻量 Rust 安全防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs 实时监控台（基于 <code>scrcpy</code> 协议透传）。</strong>
-</p>
+**`<2MB`（实测 `1.5MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
 
-<p align="center">
-  <a href="README.md">English</a> | <a href="README_CN.md">简体中文</a>
-</p>
+[![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
+[![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
+[![Binary Size](https://img.shields.io/badge/Binary-1.5MB%20单文件-brightgreen.svg)](#快速上手)
+[![Security](https://img.shields.io/badge/默认安全-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#核心安全防线)
+[![Twin](https://img.shields.io/badge/PC%20双子星-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
-<p align="center">
-  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.82%2B-orange?logo=rust" />
-  <img alt="Binary Size" src="https://img.shields.io/badge/单二进制-%3C8MB-0F766E" />
-  <img alt="Protocol" src="https://img.shields.io/badge/协议透传-scrcpy%2060fps-2563EB" />
-  <img alt="Security" src="https://img.shields.io/badge/默认防护-127.0.0.1%20%2B%20Bearer-DC244C" />
-  <img alt="License Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue" />
-</p>
+[English](./README.md) | 简体中文
+
+</div>
 
 ---
 
-> **独立社区工具声明**：`scrcpy-shield` 是面向 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 与 MCP 移动端 Agent 生态打造的**独立开源安全网关与浏览器监控台**，非 Genymobile 官方项目。  
-> **项目状态**：当前处于仓库骨架与架构对齐阶段，Rust 核心透传、WebCodecs HUD 与策略防火墙正在持续开发中，欢迎 Star / Watch 关注后续版本。
+> **独立社区工具声明**：`scrcpy-shield` 是一个面向 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 与 MCP 手机 Agent 工作流的**独立开源安全网关与浏览器 HUD**（与 Genymobile 无隶属或背书关系）。
+
+## 真机实测演示：60fps WebCodecs HUD、红十字审批与黑屏保险箱
+
+<p align="center">
+  <img src="./docs/assets/demo.gif" alt="scrcpy-shield 真机实测演示：WebCodecs 实时投屏、绿色压缩无障碍树编号框、红十字准星 Space/Esc 审批与系统设置黑屏保险箱" width="900" />
+</p>
 
 ## 为什么需要 `scrcpy-shield`？
 
-让 AI 编程与自动化 Agent（Claude Code、Cursor、Codex、OpenCode 等）直接操控**真实的 Android 手机**效率极高，但裸连 ADB 或通用手机 MCP 工具普遍存在四大痛点：
+把 **Claude Code、Cursor、OpenCode、Codex** 等 AI Agent 接到一台**真实 Android 手机**上能解锁极强的自动化与端到端测试能力，但裸接 ADB 或通用手机 MCP 桥接存在四个致命风险：
 
-1. **缺乏屏幕级 Prompt 注入防火墙**：手机收到的恶意短信、聊天消息或网页文本可能诱导 Agent 误点**转账、发送、删除、授权**，甚至触发高危 Android Intent（`tel:`、`sms:`、USSD）。
-2. **敏感应用隐私裸奔**：无差别截屏轮询会把银行、支付宝、微信支付、2FA 验证码、密码管理器和系统设置画面直接送进云端大模型。
-3. **截图慢、Token 烧钱**：高频调用 `adb shell screencap` 延迟常达 500–800ms，每步传整张高清大图极度消耗视觉 Token。
-4. **Windows 真机环境折腾且缺少实时可视化监督**：重型 Node/Python/Electron 依赖在 Windows USB ADB 下频出故障，且缺少直观画面实时显示 AI 下一秒要点击哪个像素点。
+1. **零点击级防注入闸门**：短信、微信/聊天消息或网页里的隐藏提示词注入，可能诱导 Agent 直接点下**发送、删除、转账、支付**，或拉起危险 Intent（`tel:`、`sms:`、USSD）。
+2. **敏感应用裸奔泄密**：普通截屏轮询会把银行 App、支付宝、微信支付、2FA 验证码、密码管理器与系统设置画面直接发往云端大模型 API。
+3. **轮询延迟高且狂烧视觉 Token**：反复执行 `adb shell screencap` 延迟高达 500–800ms，每轮传全屏原图极度消耗视觉 Token。
+4. **Windows 真机兼容差、过程黑盒**：重型 Node/Python/Electron 技术栈在 Windows USB ADB 环境下频频掉链子，且看不到 Agent 下一步究竟要点哪。
 
-`scrcpy-shield` 用**单个 `<8MB` Rust 原生二进制（`#![forbid(unsafe_code)]`）**解决上述问题——协议级复用成熟的 `scrcpy-server` 视频与控制流（绝不重造 Android 编码器），在 AI Agent 与真实手机之间架起一层**默认闭环（Fail-Closed）的本地安全防火墙**与**零安装浏览器 60fps WebCodecs 实时监控台**。
+`scrcpy-shield` 用**单个约 `1.5MB` 的 Rust 二进制（`#![forbid(unsafe_code)]`）**外加**内嵌零安装 Vue 3 + WebCodecs 60fps 浏览器 HUD** 一次解决上述痛点——协议级复用成熟上游 `scrcpy-server` v3.1（绝不自研 Android 录屏编码器），在 AI Agent 与真机之间立起一道确定性 Fail-Closed 安全防火墙。
 
-### 与裸 ADB / 通用手机 MCP 对比
+### 核心能力对比
 
-| 对比维度 | 裸 ADB / 通用手机 MCP | `scrcpy-shield` |
+| 维度 | 裸 ADB / 通用 Mobile MCP | `scrcpy-shield` |
 |---|---|---|
-| **网络默认安全** | 常出现未鉴权监听全网卡风险 | **强制默认绑定 `127.0.0.1` + 必填 Bearer Token** |
-| **敏感 App 保护** | 支付/银行/2FA 画面照常回传 LLM | **敏感 App 保险箱：自动遮黑屏 + 硬拦截点击** |
-| **高危操作控制** | 指令直达真机，无人工拦截点 | **浏览器红十字准星悬停审批（`Space` 放行 / `Esc` 拒绝）** |
-| **屏幕文本注入防护** | 页面文本直接喂给模型 | **严格 Intent Scheme 白名单 + 可选本地 `<15ms` ONNX 注入扫描（`joey-zhou/shield-onnx-bi`）** |
-| **画面与操控延迟** | `adb screencap` ~500–800ms | **`scrcpy-server` H.264/H.265 透传（~30ms / 浏览器 60fps WebCodecs）** |
-| **Token 消耗** | 每步全图视觉输入 | **压缩编号无障碍树（省约 85% 视觉 Token）+ 按需局部裁图** |
-| **安装与跨平台** | 依赖 Node/Python/Electron | **单个 `<8MB` Rust 二进制（原生支持 Windows / macOS / Linux）** |
+| **网络暴露面** | 常裸绑公网/局域网端口且无鉴权 | **默认强锁 `127.0.0.1` 环回 + 强制 32 字节随机 Bearer Token** |
+| **银行 / 支付 / 2FA / 设置** | 原图直接发给云端大模型 | **敏感 App 保险箱（内置 44 条规则）：Fail-Closed 黑屏占位 + 硬拒所有点击** |
+| **高危破坏性操作** | 不经确认直接盲点 | **浏览器 60fps 画面弹出红十字准星悬停审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒）** |
+| **屏幕提示词注入防护** | 无检查直接喂给 LLM | **内置 `<1ms` 隐形 Unicode/指令覆写脱敏 + 可选本地环回 ONNX 侧车（`joey-zhou/shield-onnx-bi`）** |
+| **画面与操控延迟** | `adb screencap` 约 500–800ms | **原生 `scrcpy-server` H.264/H.265 零重编码透传（60fps WebCodecs 硬解）** |
+| **视觉 Token 消耗** | 每轮传整张全屏截图 | **压缩编号无障碍树（过滤 68%–85% 空容器噪声）+ 按需局部裁图 `screenshot_crop`** |
+| **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.5MB` 单文件（Windows / macOS / Linux 原生运行）** |
 
 ---
 
-## 系统架构
+## 快速上手
 
-```mermaid
-flowchart LR
-    subgraph Client["AI Agent / MCP 客户端"]
-        CC["Claude Code / Cursor / OpenCode"]
-    end
+### 1. 下载或源码编译
 
-    subgraph Shield["scrcpy-shield (<8MB Rust 单二进制，127.0.0.1 + Bearer)"]
-        MCP["MCP 网关\n压缩无障碍树 + Intent 白名单"]
-        POL["Fail-Closed 策略引擎\n敏感 App 保险箱 + 点击审批闸门"]
-        SCAN["可选本地 ONNX 扫描器\n屏幕文本 Prompt 注入拦截"]
-        PASS["scrcpy-server 协议透传\nH.264/H.265 视频 + 二进制控制"]
-    end
-
-    subgraph Human["零安装浏览器监控台 (localhost:7788)"]
-        HUD["WebCodecs 60fps 实时投屏\n绿色编号框 + 红十字准星审批 (Space/Esc)"]
-    end
-
-    subgraph Phone["真实 Android 手机 (USB / 无线 ADB)"]
-        SRV["scrcpy-server + 无障碍 UI 树"]
-    end
-
-    CC <-->|MCP stdio / 本机环回 HTTP| MCP
-    MCP --> POL
-    POL <--> SCAN
-    POL <-->|待审批坐标与实时画面| HUD
-    POL -->|放行后的控制指令| PASS
-    PASS <-->|ADB 隧道| SRV
-```
-
-完整协议透传机制、Fail-Closed 策略状态机与浏览器 WebCodecs 解码架构请参阅 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
----
-
-## 规划特性
-
-- [ ] **环回优先安全底座**：默认强锁 `127.0.0.1`、强制 Bearer Token 鉴权、严格限制 Android Intent 协议白名单（仅放行 `http://`/`https://`）。
-- [ ] **`scrcpy-server` 协议级 60fps 透传**：直接复用上游成熟 `scrcpy-server` 二进制流，原生透传 H.264/H.265 到浏览器 `WebCodecs` 硬件解码，操作注入低至 ~30ms。
-- [ ] **敏感 App 黑屏保险箱（Fail-Closed）**：实时识别前台包名，一旦进入银行、支付、2FA 验证器、密码管理或系统设置自动黑屏遮挡并硬拦截点击。
-- [ ] **浏览器红十字准星点击审批**：涉及支付、发送、删除、安装、授权等敏感动作时自动冻结点击，在 `localhost:7788` 弹出红色准星框，按 `Space` 放行或 `Esc` 拒绝。
-- [ ] **压缩无障碍树 MCP 工具集**：输出极简编号控件树 JSON，相比纯截图轮询节省约 85% 视觉 Token。
-- [ ] **可选本地屏幕注入扫描**：支持挂载 Apache-2.0 纯 CPU ONNX 模型 `joey-zhou/shield-onnx-bi`（`<15ms`），在喂给大模型前截获短信/网页里的隐藏 Prompt 注入。
-- [ ] **Windows 真机一等公民体验**：原生稳定处理 Windows USB / 无线 ADB 设备发现与断线重连。
-
----
-
-## 快速开始
-
-> 说明：当前为仓库骨架阶段（`v0.1.0-dev`），预编译 Windows / macOS / Linux 单文件二进制将从 `v0.1.0` 起发布至 GitHub Releases。
+直接从 [GitHub Releases](https://github.com/joey-zhou/scrcpy-shield/releases) 下载 Windows / macOS / Linux 单二进制，或源码编译（全部公共源，零私有依赖）：
 
 ```bash
 git clone https://github.com/joey-zhou/scrcpy-shield.git
 cd scrcpy-shield
-cargo run -- --help
-cargo run -- serve
+cd web && npm ci && npm run build && cd ..
+cargo build --release
 ```
 
-规划使用流程（`v0.1.0`）：
-1. 开启 Android 手机 USB 调试，通过 USB 或无线 ADB 连接电脑。
-2. 运行 `scrcpy-shield serve`，自动在 `http://127.0.0.1:7788` 拉起零安装 60fps 浏览器监控台并输出本机 Bearer Token。
-3. 将 Claude Code / Cursor / Codex 等 MCP 客户端接入 `scrcpy-shield`。
+### 2. 环境自检并自动拉取 SHA-256 校验版 `scrcpy-server`
+
+```bash
+scrcpy-shield doctor --download
+```
+
+### 3. 启动 60fps 浏览器 HUD + 带鉴权 HTTP MCP（`/mcp`）
+
+```bash
+scrcpy-shield serve
+```
+
+在 Chrome / Edge 打开终端打印的 `HUD URL`（`http://127.0.0.1:7788/#token=...`），页面解锁后会自动从地址栏抹除 Token。
+
+### 4. 接入 Claude Code / Cursor / OpenCode
+
+**方式 A · `stdio` 模式（自动伴生 60fps 浏览器 HUD 供实时监督与红十字审批）**
+
+```json
+{
+  "mcpServers": {
+    "android-shield": {
+      "command": "scrcpy-shield",
+      "args": [
+        "mcp",
+        "--approve-pattern",
+        "(?i)transfer|confirm|支付|发送|删除"
+      ]
+    }
+  }
+}
+```
+
+**方式 B · 环回 HTTP MCP（`POST http://127.0.0.1:7788/mcp`）**
+
+携带 `Authorization: Bearer <token>` 请求头直连本地 `/mcp` JSON-RPC 2.0 端点。
 
 ---
 
-## 目录结构
+## 内置 9 个 MCP 工具
 
-```text
-scrcpy-shield/
-├── Cargo.toml              # 独立自包含 Rust 工程（2021 edition，极致体积发布配置）
-├── src/
-│   └── main.rs             # 零 unsafe Rust CLI 入口与安全策略不变量
-├── web/
-│   └── package.json        # 内嵌零安装 Vue 3 + WebCodecs 60fps 监控台
-├── docs/
-│   └── ARCHITECTURE.md     # 协议透传、安全保险箱与 WebCodecs 架构文档
-├── README.md
-├── README_CN.md
-└── LICENSE                 # Apache License 2.0
-```
+| 工具名 | 作用 | 安全策略 |
+|---|---|---|
+| `list_devices` | 列举 ADB 连接的 Android 设备与活跃会话 | 环回 + Bearer 鉴权 |
+| `get_ui_tree` | 抓取并剪枝无障碍树为 `[1] 文本 (x,y,w,h)`，同步在 HUD 叠加绿色编号框 | 保险箱 Fail-Closed 硬拦 + `<1ms`/ONNX 注入脱敏截断 |
+| `screenshot_crop` | 按 `node_id` 或 `(x,y,w,h)` 按需局部裁图返回 PNG | 保险箱激活时零截屏，直接返回纯黑红框占位 PNG |
+| `tap_node` | 按编号 `node_id` 精准点击控件 | 实时保险箱 + 红十字审批 + 审批后二次 TOCTOU 复核 |
+| `tap_xy` | 点击指定视频坐标 `(x, y)` | 强制触发红十字审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒） |
+| `swipe` | 平滑插值滑动手势 | 实时保险箱校验 |
+| `type_text` | 经 `scrcpy` 控制通道注入 UTF-8 文本（`<=300` 字节） | 实时保险箱校验 |
+| `press_key` | 按键名（`home`/`back`/`enter`/`recents` 等）或键码触发按键 | 实时保险箱校验 |
+| `open_url` | 拉起 Android `VIEW` Intent 打开网页 | 仅放行 `http://` 与 `https://`，硬拦 `tel:`、`sms:`、`file:`、`content:`、`intent:`、USSD 与 Shell 注入字符 |
 
 ---
 
-## 路线图
+## 核心安全防线
 
-- **v0.1（透传与安全内核）**：环回 Bearer 鉴权、`scrcpy-server` 自动部署与 H.264 透传、零安装浏览器 60fps WebCodecs HUD、敏感 App 黑屏保险箱。
-- **v0.2（MCP 与红十字准星审批）**：压缩编号无障碍树 MCP 工具集、浏览器红十字准星 `Space`/`Esc` 交互审批、Windows 多机管理与审计回放。
-- **v0.3（屏幕注入防护与扩展）**：可选接入纯 CPU ONNX 注入分类器（`joey-zhou/shield-onnx-bi`）、自定义 YAML 安全策略包与自动化操作录屏导出。
+- **环回强锁 + 32 字节随机 Bearer Token**：未传 `--allow-lan` 严禁绑定 `0.0.0.0` 或局域网 IP；所有 `/api/*`、`/mcp`、`/ws/*` 均做恒定时间 Token 校验。
+- **Fail-Closed 敏感 App 保险箱**：持续监控实时显示层焦点（`dumpsys window displays`，自动规避历史 `LAST ANR` 残影），内置 44 条银行/支付宝/微信支付 Activity/2FA/密码管理/系统设置/权限弹窗规则，且未知前台包名一律按阻断处理；支持 `--protect <pkg>` 追加规则。
+- **红十字准星人工审批**：命中高危关键词或 `--approve-pattern <REGEX>` 时挂起 MCP 调用并在 60fps 画面对应坐标弹出红十字准星与倒计时进度条，按 `Space` 放行一次、按 `Esc` 或超时一律 `DENY`。
+- **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，并支持 `--onnx-guard` 对接仅限本地环回的 ONNX 侧车（[`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
+
+---
+
+## Rust AI Agent 安全双子星生态
+
+| 项目 | 防护战场 | 共同架构基因 |
+|---|---|---|
+| **[`hookwall`](https://github.com/joey-zhou/hookwall)** | **PC 端 AI 编程代理防火墙**（Shell 管道、密钥外泄、隐形 `U+E0000` 注入、幻觉包、ChainDrop） | `<5MB` 纯安全 Rust 单二进制 + 共享 `127.0.0.1:18090` ONNX 侧车协议 |
+| **[`scrcpy-shield`](https://github.com/joey-zhou/scrcpy-shield)** | **Android 端 AI 控屏防火墙**（`scrcpy` 60fps HUD、MCP 压缩无障碍树、黑屏保险箱、红十字审批） | `<2MB` 纯安全 Rust 单二进制 + 确定性 Fail-Closed 本地优先防线 |
 
 ---
 
 ## 致谢与协议
 
-- 致敬优秀的开源投屏项目 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 与 MCP 开源社区。
-- 本项目基于 [Apache License 2.0](LICENSE) 开源。
+- 面向 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 协议与标准 MCP 客户端打造。
+- 基于 [Apache License 2.0](./LICENSE) 开源。

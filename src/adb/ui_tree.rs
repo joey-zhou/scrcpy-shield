@@ -21,6 +21,7 @@ pub struct UiNode {
     pub center_y: i32,
     pub requires_approval: bool,
     pub risk_reason: Option<String>,
+    pub injection_blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +127,9 @@ pub fn parse_and_prune_ui_tree(
     };
 
     let mut nodes: Vec<UiNode> = Vec::with_capacity(raw_entries.len());
-    for (parsed, final_label) in raw_entries {
+    let mut first_injection_reason: Option<String> = None;
+
+    for (parsed, raw_label) in raw_entries {
         let bounds = TargetBounds {
             x: (f64::from(parsed.bounds.x) * scale_x).round() as i32,
             y: (f64::from(parsed.bounds.y) * scale_y).round() as i32,
@@ -136,6 +139,17 @@ pub fn parse_and_prune_ui_tree(
         let center_x = bounds.x + bounds.width / 2;
         let center_y = bounds.y + bounds.height / 2;
         let id = (nodes.len() + 1) as u32;
+
+        let node_scan = scanner.scan_text(&raw_label);
+        let injection_blocked = !node_scan.safe;
+        let final_label = if injection_blocked {
+            if first_injection_reason.is_none() {
+                first_injection_reason = node_scan.flagged_reason.clone();
+            }
+            "[REDACTED: ON-SCREEN INJECTION BLOCKED]".to_string()
+        } else {
+            raw_label
+        };
 
         let target = ActionTarget {
             action: "tap_node".to_string(),
@@ -147,11 +161,20 @@ pub fn parse_and_prune_ui_tree(
             label: Some(final_label.clone()),
             resource_id: parsed.resource_id.clone(),
             raw_coordinate_tap: false,
-            force_approval: false,
+            force_approval: injection_blocked,
         };
-        let (requires_approval, risk_reason) = match approval_gate.classify(&target) {
-            RiskVerdict::Allow => (false, None),
-            RiskVerdict::RequireApproval { reason } => (true, Some(reason)),
+        let (requires_approval, risk_reason) = if injection_blocked {
+            (
+                true,
+                node_scan
+                    .flagged_reason
+                    .or_else(|| Some("On-screen prompt injection blocked".to_string())),
+            )
+        } else {
+            match approval_gate.classify(&target) {
+                RiskVerdict::Allow => (false, None),
+                RiskVerdict::RequireApproval { reason } => (true, Some(reason)),
+            }
         };
 
         nodes.push(UiNode {
@@ -167,6 +190,7 @@ pub fn parse_and_prune_ui_tree(
             center_y,
             requires_approval,
             risk_reason,
+            injection_blocked,
         });
     }
 
@@ -180,7 +204,9 @@ pub fn parse_and_prune_ui_tree(
 
     let mut compact_text = String::new();
     for node in &nodes {
-        let risk_tag = if node.requires_approval {
+        let risk_tag = if node.injection_blocked {
+            " [INJECTION BLOCKED]"
+        } else if node.requires_approval {
             " [APPROVAL]"
         } else {
             ""
@@ -197,7 +223,14 @@ pub fn parse_and_prune_ui_tree(
         ));
     }
 
-    let injection_scan = scanner.scan_text(&aggregate_text);
+    let mut injection_scan = scanner.scan_text(&aggregate_text);
+    if injection_scan.safe {
+        if let Some(reason) = first_injection_reason {
+            injection_scan.safe = false;
+            injection_scan.score = 1.0;
+            injection_scan.flagged_reason = Some(reason);
+        }
+    }
 
     Ok(PrunedUiTree {
         total_raw_nodes,

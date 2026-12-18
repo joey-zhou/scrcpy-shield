@@ -20,7 +20,10 @@ use scrcpy_shield::policy::approval::ApprovalGate;
 use scrcpy_shield::policy::audit::{AuditLog, AuditSeverity};
 use scrcpy_shield::policy::auth::{validate_bind_addr, BearerToken};
 use scrcpy_shield::policy::vault::ProtectedAppVault;
-use scrcpy_shield::scanner::{PromptInjectionScanner, ReservedOnnxScanner};
+use scrcpy_shield::scanner::{
+    OnnxSidecarConfig, PromptInjectionScanner, ScreenInjectionScanner, DEFAULT_ONNX_ENDPOINT,
+    DEFAULT_ONNX_THRESHOLD,
+};
 use scrcpy_shield::scrcpy::session::{ScrcpySession, StreamConfig};
 use scrcpy_shield::server::{build_router, AppState};
 
@@ -121,9 +124,9 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
         }
     }
 
-    let scanner = ReservedOnnxScanner;
+    let scanner = ScreenInjectionScanner::default();
     println!(
-        "[INFO] ONNX slot      : {} (active={})",
+        "[INFO] Injection guard: deterministic (<1ms) + optional loopback ONNX ({}, sidecar_enabled={})",
         scanner.model_id(),
         scanner.is_active()
     );
@@ -149,7 +152,23 @@ async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySess
 
     let vault = ProtectedAppVault::new(&args.extra_protected_packages);
     let audit = AuditLog::new();
-    let scanner: Arc<dyn PromptInjectionScanner> = Arc::new(ReservedOnnxScanner);
+    let threshold = match &args.onnx_threshold {
+        Some(raw) => raw
+            .parse::<f32>()
+            .map_err(|_| format!("invalid --onnx-threshold value: '{raw}'"))?,
+        None => DEFAULT_ONNX_THRESHOLD,
+    };
+    let sidecar_cfg = OnnxSidecarConfig {
+        enabled: args.onnx_guard,
+        endpoint: args
+            .onnx_endpoint
+            .clone()
+            .unwrap_or_else(|| DEFAULT_ONNX_ENDPOINT.to_string()),
+        threshold,
+        ..OnnxSidecarConfig::default()
+    };
+    let scanner: Arc<dyn PromptInjectionScanner> =
+        Arc::new(ScreenInjectionScanner::new(sidecar_cfg)?);
 
     let session = ScrcpySession::start(
         adb,

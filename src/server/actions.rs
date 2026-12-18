@@ -14,6 +14,7 @@ use crate::policy::approval::{ActionTarget, ApprovalOutcome, RiskVerdict};
 use crate::policy::audit::AuditSeverity;
 use crate::policy::uri::validate_open_url;
 use crate::policy::vault::VaultState;
+use crate::scanner::escalate_onnx_sidecar;
 use crate::scrcpy::session::ScrcpySession;
 use crate::server::AppState;
 
@@ -152,11 +153,35 @@ impl AppState {
             .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "UI_DUMP_FAILED", e))?;
 
         let (w, h) = session.video_dimensions().await;
-        let pruned =
+        let mut pruned =
             parse_and_prune_ui_tree(&xml, w, h, &self.approval_gate, self.scanner.as_ref())
                 .map_err(|e| {
                     ActionError::new(StatusCode::INTERNAL_SERVER_ERROR, "UI_PARSE_FAILED", e)
                 })?;
+
+        if pruned.injection_scan.safe && self.scanner.sidecar_config().is_some() {
+            pruned.injection_scan = escalate_onnx_sidecar(
+                self.scanner.as_ref(),
+                &pruned.compact_text,
+                pruned.injection_scan.clone(),
+            )
+            .await;
+        }
+
+        if !pruned.injection_scan.safe {
+            let reason = pruned
+                .injection_scan
+                .flagged_reason
+                .as_deref()
+                .unwrap_or("On-screen prompt injection detected");
+            self.audit
+                .record(
+                    AuditSeverity::Block,
+                    "injection_guard",
+                    format!("[{source}] ON-SCREEN INJECTION BLOCKED: {reason}"),
+                )
+                .await;
+        }
 
         *self.latest_ui_tree.write().await = Some(pruned.clone());
         let _ = self.ui_tree_events.send(Some(pruned.clone()));

@@ -266,6 +266,11 @@ button.warn {
   background: rgba(245, 158, 11, 0.12);
 }
 
+.ui-box.injected {
+  border-color: rgba(239, 68, 68, 0.95);
+  background: rgba(239, 68, 68, 0.22);
+}
+
 .ui-badge {
   position: absolute;
   top: -1px;
@@ -282,6 +287,28 @@ button.warn {
 
 .ui-box.risky .ui-badge {
   background: rgba(180, 83, 9, 0.95);
+}
+
+.ui-box.injected .ui-badge {
+  background: rgba(185, 28, 28, 0.98);
+}
+
+.injection-banner {
+  background: linear-gradient(135deg, rgba(153, 27, 27, 0.95), rgba(69, 10, 10, 0.95));
+  border: 1.5px solid #f87171;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #fecaca;
+}
+
+.injection-banner strong {
+  letter-spacing: 0.04em;
+  color: #fff;
 }
 
 .vault-mask {

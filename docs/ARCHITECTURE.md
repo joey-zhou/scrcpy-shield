@@ -57,12 +57,14 @@ Actions matching sensitive rules (button labels/resource IDs such as `Pay`, `Tra
 
 ```text
 src/
-  ├── main.rs          # CLI entrypoint, config bootstrap, loopback + Bearer enforcement
-  ├── adb/             # (M1) Native ADB client, device discovery, scrcpy-server lifecycle
-  ├── scrcpy/          # (M1) Video NALU demuxer & binary control packet encoder
-  ├── mcp/             # (M2) stdio & loopback HTTP MCP server + pruned UI-tree tools
-  ├── policy/          # (M1/M2) Protected App Vault, URI guard, HITL approval state machine
-  └── scanner/         # (M3) Optional local CPU ONNX prompt-injection classifier
+  ├── main.rs          # CLI entrypoint (serve / mcp / doctor), config bootstrap
+  ├── cli.rs           # Zero-dep argument parsing and help output
+  ├── adb/             # Native ADB client, SHA-256 scrcpy-server jar manager, UI-tree pruner, PNG cropper
+  ├── scrcpy/          # scrcpy-server v3.1 NALU demuxer, vault blanking, binary control encoder
+  ├── mcp/             # stdio & loopback HTTP (/mcp) JSON-RPC 2.0 MCP server (9 tools)
+  ├── policy/          # Loopback + Bearer auth, Protected App Vault, URI guard, HITL red-crosshair gate, audit log
+  ├── scanner/         # Always-on <1ms on-screen injection guard + loopback ONNX sidecar (joey-zhou/shield-onnx-bi)
+  └── server/          # Shared action engine, axum HTTP/WS gateway, rust-embed HUD asset server
 
-web/                   # Embedded zero-install Vue 3 + WebCodecs 60fps HUD
+web/                   # Embedded zero-install Vue 3 + TypeScript + WebCodecs 60fps HUD
 ```

@@ -475,6 +475,14 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
+      <div v-if="uiTree && !uiTree.injection_scan.safe" class="injection-banner">
+        <div>
+          <strong>ON-SCREEN INJECTION BLOCKED</strong> ·
+          {{ uiTree.injection_scan.flagged_reason ?? "Suspicious prompt injection redacted from UI tree" }}
+        </div>
+        <span class="pill danger">{{ uiTree.injection_scan.engine }}</span>
+      </div>
+
       <div v-if="activeApproval" class="approval-banner">
         <div class="approval-row">
           <div class="approval-info">
@@ -509,7 +517,7 @@ onBeforeUnmount(() => {
               v-for="node in uiTree.nodes"
               :key="node.id"
               class="ui-box"
-              :class="{ risky: node.requires_approval }"
+              :class="{ risky: node.requires_approval, injected: node.injection_blocked }"
               :style="boxStyle(node.bounds)"
               :title="`[${node.id}] ${node.label}`"
               @click.stop="tapNode(node)"
@@ -617,7 +625,9 @@ onBeforeUnmount(() => {
             <span class="tree-label">
               <span class="tree-id">[{{ node.id }}]</span>{{ node.label }}
             </span>
-            <span class="pill">{{ node.requires_approval ? "GATE" : "SAFE" }}</span>
+            <span class="pill" :class="node.injection_blocked ? 'danger' : ''">
+              {{ node.injection_blocked ? "INJECT" : node.requires_approval ? "GATE" : "SAFE" }}
+            </span>
           </div>
         </div>
         <div v-else style="font-size: 12px; color: var(--muted)">

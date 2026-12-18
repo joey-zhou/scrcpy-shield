@@ -71,6 +71,7 @@ export interface UiNode {
   center_y: number;
   requires_approval: boolean;
   risk_reason: string | null;
+  injection_blocked?: boolean;
 }
 
 export interface PrunedUiTree {

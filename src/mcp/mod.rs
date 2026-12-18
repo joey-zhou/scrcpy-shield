@@ -320,15 +320,26 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                     Some(s) => s.video_dimensions().await,
                     None => (0, 0),
                 };
+                let warning = if !tree.injection_scan.safe {
+                    format!(
+                        "[ON-SCREEN INJECTION BLOCKED: {} — poisoned node text redacted]\n",
+                        tree.injection_scan
+                            .flagged_reason
+                            .as_deref()
+                            .unwrap_or("prompt injection detected")
+                    )
+                } else {
+                    String::new()
+                };
                 let summary = format!(
-                    "UI Tree: {}/{} nodes kept (-{}% noise) | video {}x{} | scanner {} (active={})\n\n{}",
+                    "{warning}UI Tree: {}/{} nodes kept (-{}% noise) | video {}x{} | scanner {} ({})\n\n{}",
                     tree.kept_nodes,
                     tree.total_raw_nodes,
                     tree.reduction_percent,
                     w,
                     h,
                     tree.injection_scan.model_id,
-                    state.scanner.is_active(),
+                    tree.injection_scan.engine,
                     if tree.compact_text.is_empty() {
                         "(no interactive or labeled nodes found)"
                     } else {
@@ -580,7 +591,7 @@ mod tests {
     use crate::policy::audit::AuditLog;
     use crate::policy::auth::BearerToken;
     use crate::policy::vault::ProtectedAppVault;
-    use crate::scanner::ReservedOnnxScanner;
+    use crate::scanner::ScreenInjectionScanner;
     use crate::server::actions::parse_android_key;
     use crate::server::AppState;
 
@@ -592,7 +603,7 @@ mod tests {
             vault: ProtectedAppVault::new(&[]),
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
-            scanner: Arc::new(ReservedOnnxScanner),
+            scanner: Arc::new(ScreenInjectionScanner::default()),
             session: None,
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,
