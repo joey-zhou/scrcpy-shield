@@ -10,6 +10,7 @@ pub enum Command {
     Help,
     Version,
     Serve(ServeArgs),
+    Mcp(McpArgs),
     Doctor(DoctorArgs),
 }
 
@@ -25,6 +26,7 @@ pub struct ServeArgs {
     pub codec: String,
     pub approval_timeout_secs: u64,
     pub extra_protected_packages: Vec<String>,
+    pub approve_patterns: Vec<String>,
     pub token: Option<String>,
     pub auto_download_server: bool,
 }
@@ -42,8 +44,24 @@ impl Default for ServeArgs {
             codec: "h264".to_string(),
             approval_timeout_secs: DEFAULT_APPROVAL_TIMEOUT_SECS,
             extra_protected_packages: Vec::new(),
+            approve_patterns: Vec::new(),
             token: None,
             auto_download_server: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpArgs {
+    pub serve: ServeArgs,
+    pub enable_hud: bool,
+}
+
+impl Default for McpArgs {
+    fn default() -> Self {
+        Self {
+            serve: ServeArgs::default(),
+            enable_hud: true,
         }
     }
 }
@@ -69,11 +87,26 @@ where
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
         "serve" => parse_serve(&args[1..]).map(Command::Serve),
+        "mcp" => parse_mcp(&args[1..]).map(Command::Mcp),
         "doctor" => parse_doctor(&args[1..]).map(Command::Doctor),
         other => Err(format!(
             "unknown command '{other}'. Run `scrcpy-shield --help` for usage."
         )),
     }
+}
+
+fn parse_mcp(args: &[String]) -> Result<McpArgs, String> {
+    let mut enable_hud = true;
+    let mut forwarded = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg == "--no-hud" {
+            enable_hud = false;
+        } else {
+            forwarded.push(arg.clone());
+        }
+    }
+    let serve = parse_serve(&forwarded)?;
+    Ok(McpArgs { serve, enable_hud })
 }
 
 fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
@@ -137,6 +170,10 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
                 cfg.extra_protected_packages
                     .push(next_value(args, &mut i, "--protect")?);
             }
+            "--approve-pattern" => {
+                cfg.approve_patterns
+                    .push(next_value(args, &mut i, "--approve-pattern")?);
+            }
             "--token" => {
                 cfg.token = Some(next_value(args, &mut i, "--token")?);
             }
@@ -144,7 +181,7 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
                 cfg.auto_download_server = false;
             }
             unknown => {
-                return Err(format!("unknown flag '{unknown}' for `serve`"));
+                return Err(format!("unknown flag '{unknown}'"));
             }
         }
         i += 1;
@@ -192,13 +229,14 @@ pub fn print_help() {
     println!();
     println!("COMMANDS:");
     println!(
-        "  serve       Start loopback-only security gateway & 60fps browser HUD ({DEFAULT_BIND})"
+        "  serve       Start loopback-only HTTP MCP (/mcp) & 60fps browser HUD ({DEFAULT_BIND})"
     );
+    println!("  mcp         Run stdio MCP server for Claude Code / Cursor / OpenCode (with companion HUD)");
     println!("  doctor      Check local ADB, connected Android devices, and scrcpy-server");
     println!("  --help      Print help information");
     println!("  --version   Print version information");
     println!();
-    println!("SERVE OPTIONS:");
+    println!("SERVE / MCP OPTIONS:");
     println!("  --bind <ADDR>              Listen address (default: {DEFAULT_BIND}; loopback required unless --allow-lan)");
     println!("  --allow-lan                Explicitly allow non-loopback bind (Bearer Token remains mandatory)");
     println!("  -s, --serial <SERIAL>      Target Android device serial");
@@ -211,8 +249,10 @@ pub fn print_help() {
     println!("  --bit-rate <BPS>           Video bit rate in bps (default: {DEFAULT_BIT_RATE})");
     println!("  --approval-timeout <SECS>  Red-crosshair approval timeout before DENY (default: {DEFAULT_APPROVAL_TIMEOUT_SECS})");
     println!("  --protect <PKG_PREFIX>     Add a protected package/activity prefix to the Vault (repeatable)");
+    println!("  --approve-pattern <REGEX>  Require red-crosshair approval on UI labels/IDs matching regex (repeatable)");
     println!("  --token <SECRET>           Override generated 32-byte Bearer Token (min 32 chars)");
     println!("  --no-download              Do not auto-download pinned upstream scrcpy-server if missing");
+    println!("  --no-hud                   (`mcp` only) Disable companion browser HUD listener");
     println!();
     println!("DOCTOR OPTIONS:");
     println!("  -s, --serial <SERIAL>      Target Android device serial");

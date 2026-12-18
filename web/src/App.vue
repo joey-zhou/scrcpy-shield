@@ -61,6 +61,14 @@ const approvalRemainingSec = computed<number>(() => {
   return Math.max(0, Math.ceil((activeApproval.value.expires_at_ms - nowMs.value) / 1000));
 });
 
+const approvalProgressPct = computed<number>(() => {
+  const apr = activeApproval.value;
+  if (!apr) return 0;
+  const total = Math.max(1, apr.expires_at_ms - apr.created_at_ms);
+  const rem = Math.max(0, apr.expires_at_ms - nowMs.value);
+  return Math.min(100, (rem / total) * 100);
+});
+
 const crosshairPos = computed(() => {
   const apr = activeApproval.value;
   if (!apr || apr.screen_width <= 0 || apr.screen_height <= 0) return null;
@@ -404,7 +412,7 @@ onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   clockTimer = window.setInterval(() => {
     nowMs.value = Date.now();
-  }, 250);
+  }, 120);
 
   const initialToken = readTokenFromHash();
   if (initialToken) {
@@ -468,18 +476,23 @@ onBeforeUnmount(() => {
       </header>
 
       <div v-if="activeApproval" class="approval-banner">
-        <div class="approval-info">
-          <div class="approval-title">
-            RED-CROSSHAIR APPROVAL · {{ activeApproval.label ?? activeApproval.action }}
+        <div class="approval-row">
+          <div class="approval-info">
+            <div class="approval-title">
+              RED-CROSSHAIR APPROVAL · {{ activeApproval.label ?? activeApproval.action }}
+            </div>
+            <div class="approval-meta">
+              ({{ activeApproval.x }}, {{ activeApproval.y }}) · {{ activeApproval.reason }} · Auto-DENY in
+              {{ approvalRemainingSec }}s
+            </div>
           </div>
-          <div class="approval-meta">
-            ({{ activeApproval.x }}, {{ activeApproval.y }}) · {{ activeApproval.reason }} · Auto-DENY in
-            {{ approvalRemainingSec }}s
+          <div class="approval-actions">
+            <button class="primary" @click="resolveApproval('allow')">Space · Allow Once</button>
+            <button class="danger" @click="resolveApproval('deny')">Esc · Deny</button>
           </div>
         </div>
-        <div class="approval-actions">
-          <button class="primary" @click="resolveApproval('allow')">Space · Allow Once</button>
-          <button class="danger" @click="resolveApproval('deny')">Esc · Deny</button>
+        <div class="approval-bar-track">
+          <div class="approval-bar-fill" :style="{ width: `${approvalProgressPct}%` }" />
         </div>
       </div>
 
@@ -555,6 +568,8 @@ onBeforeUnmount(() => {
           <span class="kv-v">{{ vault.foreground_package ?? "<unknown>" }}</span>
           <span class="kv-k">ONNX Slot</span>
           <span class="kv-v">{{ status?.scanner_model_id ?? "joey-zhou/shield-onnx-bi" }}</span>
+          <span class="kv-k">MCP Gateway</span>
+          <span class="kv-v">POST /mcp &amp; stdio (9 tools)</span>
         </div>
       </div>
 
@@ -621,7 +636,7 @@ onBeforeUnmount(() => {
             v-for="entry in auditEntries"
             :key="entry.id"
             class="audit-row"
-            :class="entry.severity"
+            :class="[entry.severity, entry.category === 'mcp' ? 'mcp' : '']"
           >
             <div class="audit-head">
               <span>{{ entry.category.toUpperCase() }}</span>

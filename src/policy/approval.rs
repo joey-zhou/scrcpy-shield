@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, Mutex};
 
@@ -140,6 +141,7 @@ struct PendingEntry {
 #[derive(Clone)]
 pub struct ApprovalGate {
     timeout: Duration,
+    custom_patterns: Arc<Vec<(String, Regex)>>,
     counter: Arc<AtomicU64>,
     pending: Arc<Mutex<HashMap<String, PendingEntry>>>,
     events: broadcast::Sender<ApprovalEvent>,
@@ -147,13 +149,29 @@ pub struct ApprovalGate {
 
 impl ApprovalGate {
     pub fn new(timeout: Duration) -> Self {
+        Self::with_patterns(timeout, &[]).expect("empty custom patterns always valid")
+    }
+
+    pub fn with_patterns(timeout: Duration, patterns: &[String]) -> Result<Self, String> {
+        let mut compiled = Vec::with_capacity(patterns.len());
+        for raw in patterns {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let re = Regex::new(trimmed)
+                .map_err(|e| format!("invalid --approve-pattern regex '{trimmed}': {e}"))?;
+            compiled.push((trimmed.to_string(), re));
+        }
+
         let (events, _) = broadcast::channel(64);
-        Self {
+        Ok(Self {
             timeout,
+            custom_patterns: Arc::new(compiled),
             counter: Arc::new(AtomicU64::new(1)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             events,
-        }
+        })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ApprovalEvent> {
@@ -175,6 +193,13 @@ impl ApprovalGate {
                 return RiskVerdict::RequireApproval {
                     reason: format!("Sensitive target matched keyword '{keyword}'"),
                 };
+            }
+            for (raw_pat, re) in self.custom_patterns.iter() {
+                if re.is_match(candidate) {
+                    return RiskVerdict::RequireApproval {
+                        reason: format!("Sensitive target matched custom policy /{raw_pat}/"),
+                    };
+                }
             }
         }
 

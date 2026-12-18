@@ -138,6 +138,25 @@ mod tests {
             RiskVerdict::RequireApproval { .. }
         ));
 
+        // Custom regex policy triggers approval on domain-specific labels/IDs.
+        let custom_gate = ApprovalGate::with_patterns(
+            Duration::from_secs(5),
+            &["(?i)export_key|导出私钥".to_string()],
+        )
+        .expect("valid regex");
+        let custom_target = ActionTarget {
+            label: Some("点击导出私钥".to_string()),
+            ..safe_target.clone()
+        };
+        assert!(matches!(
+            custom_gate.classify(&custom_target),
+            RiskVerdict::RequireApproval { .. }
+        ));
+        assert!(
+            ApprovalGate::with_patterns(Duration::from_secs(5), &["[unclosed".to_string()])
+                .is_err()
+        );
+
         // Timeout must fail closed (DENY).
         let timed_out = gate
             .request_approval(&risky_target, "sensitive".to_string())

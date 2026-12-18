@@ -1,3 +1,5 @@
+pub mod actions;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -12,19 +14,17 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, RwLock};
 
-use crate::adb::ui_tree::{parse_and_prune_ui_tree, PrunedUiTree};
+use crate::adb::ui_tree::PrunedUiTree;
 use crate::cli::VERSION;
-use crate::policy::approval::{
-    ActionTarget, ApprovalDecision, ApprovalEvent, ApprovalGate, ApprovalOutcome,
-    PendingApprovalView, RiskVerdict,
-};
-use crate::policy::audit::{AuditEntry, AuditLog, AuditSeverity};
+use crate::mcp::{handle_jsonrpc_request, JsonRpcRequest};
+use crate::policy::approval::{ApprovalDecision, ApprovalEvent, ApprovalGate, PendingApprovalView};
+use crate::policy::audit::{AuditEntry, AuditLog};
 use crate::policy::auth::BearerToken;
-use crate::policy::uri::validate_open_url;
 use crate::policy::vault::{ProtectedAppVault, VaultState};
 use crate::scanner::PromptInjectionScanner;
 use crate::scrcpy::protocol::encode_ws_vault_blank_frame;
 use crate::scrcpy::session::{ScrcpySession, SessionStatus};
+use crate::server::actions::TapParams;
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -131,6 +131,7 @@ enum ServerWsEvent {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .route("/mcp", post(handle_mcp_http))
         .route("/api/status", get(handle_status))
         .route("/api/ui-tree", get(handle_ui_tree))
         .route("/api/actions/tap", post(handle_tap))
@@ -205,51 +206,18 @@ async fn build_status_response(state: &AppState) -> StatusResponse {
     }
 }
 
-async fn require_active_session(state: &AppState) -> Result<Arc<ScrcpySession>, Response> {
-    state.session.clone().ok_or_else(|| {
-        json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "NO_DEVICE_SESSION",
-            "no active Android scrcpy session connected",
-        )
-    })
-}
-
-async fn enforce_vault_clear(
-    state: &AppState,
-    session: &ScrcpySession,
-    action: &str,
-) -> Result<(), Response> {
-    let vault_state = session.verify_vault_live(&state.vault).await;
-    if vault_state.blocked {
-        let pkg = vault_state
-            .foreground_package
-            .as_deref()
-            .unwrap_or("<unknown>");
-        let rule = vault_state
-            .matched_rule
-            .as_deref()
-            .unwrap_or("fail-closed-unknown");
-        state
-            .audit
-            .record(
-                AuditSeverity::Block,
-                "vault",
-                format!("Blocked `{action}` while protected/unknown app '{pkg}' active ({rule})"),
-            )
-            .await;
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "ok": false,
-                "code": "PROTECTED_APP_ACTIVE",
-                "error": format!("action '{action}' blocked by Protected App Vault"),
-                "vault": vault_state,
-            })),
-        )
-            .into_response());
+async fn handle_mcp_http(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<JsonRpcRequest>,
+) -> Response {
+    if let Err(resp) = check_http_auth(&state, &headers) {
+        return resp;
     }
-    Ok(())
+    match handle_jsonrpc_request(&state, req).await {
+        Some(resp) => Json(resp).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 async fn handle_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -263,50 +231,14 @@ async fn handle_ui_tree(State(state): State<AppState>, headers: HeaderMap) -> Re
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "get_ui_tree").await {
-        *state.latest_ui_tree.write().await = None;
-        let _ = state.ui_tree_events.send(None);
-        return resp;
+    match state.action_get_ui_tree("hud").await {
+        Ok(pruned) => Json(serde_json::json!({
+            "ok": true,
+            "ui_tree": pruned,
+        }))
+        .into_response(),
+        Err(err) => err.into_http_response(),
     }
-
-    let xml = match session.adb().dump_ui_hierarchy_xml(session.serial()).await {
-        Ok(x) => x,
-        Err(err) => {
-            return json_error(StatusCode::BAD_GATEWAY, "UI_DUMP_FAILED", err);
-        }
-    };
-    let (w, h) = session.video_dimensions().await;
-    let pruned =
-        match parse_and_prune_ui_tree(&xml, w, h, &state.approval_gate, state.scanner.as_ref()) {
-            Ok(tree) => tree,
-            Err(err) => {
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "UI_PARSE_FAILED", err)
-            }
-        };
-
-    *state.latest_ui_tree.write().await = Some(pruned.clone());
-    let _ = state.ui_tree_events.send(Some(pruned.clone()));
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "ui_tree",
-            format!(
-                "Pruned UI tree: {}/{} nodes kept (-{}% noise)",
-                pruned.kept_nodes, pruned.total_raw_nodes, pruned.reduction_percent
-            ),
-        )
-        .await;
-
-    Json(serde_json::json!({
-        "ok": true,
-        "ui_tree": pruned,
-    }))
-    .into_response()
 }
 
 async fn handle_tap(
@@ -317,141 +249,29 @@ async fn handle_tap(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "tap").await {
-        return resp;
-    }
-
-    let (screen_width, screen_height) = session.video_dimensions().await;
-    let target = if let Some(node_id) = req.node_id {
-        let maybe_node = state
-            .latest_ui_tree
-            .read()
-            .await
-            .as_ref()
-            .and_then(|t| t.nodes.iter().find(|n| n.id == node_id).cloned());
-        let Some(node) = maybe_node else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "NODE_NOT_FOUND",
-                format!("UI node [{node_id}] not found; call /api/ui-tree first"),
-            );
-        };
-        ActionTarget {
-            action: format!("tap_node[{node_id}]"),
-            x: node.center_x,
-            y: node.center_y,
-            screen_width,
-            screen_height,
-            bounds: Some(node.bounds),
-            label: Some(node.label),
-            resource_id: node.resource_id,
-            raw_coordinate_tap: false,
-            force_approval: req.force_approval,
-        }
-    } else {
-        let (Some(x), Some(y)) = (req.x, req.y) else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_TAP",
-                "either `node_id` or both `x` and `y` must be provided",
-            );
-        };
-        ActionTarget {
-            action: "tap_xy".to_string(),
-            x,
-            y,
-            screen_width,
-            screen_height,
-            bounds: None,
-            label: req.label,
-            resource_id: None,
-            raw_coordinate_tap: true,
-            force_approval: req.force_approval,
-        }
-    };
-
-    let mut approval_used = None;
-    if let RiskVerdict::RequireApproval { reason } = state.approval_gate.classify(&target) {
-        state
-            .audit
-            .record(
-                AuditSeverity::Warn,
-                "approval",
-                format!(
-                    "Holding {} at ({},{}) for red-crosshair approval: {reason}",
-                    target.action, target.x, target.y
-                ),
-            )
-            .await;
-        match state.approval_gate.request_approval(&target, reason).await {
-            ApprovalOutcome::Allowed { id } => {
-                approval_used = Some(id);
-                // Re-check vault after waiting for human confirmation to eliminate TOCTOU race.
-                if let Err(resp) = enforce_vault_clear(&state, &session, "tap_post_approval").await
-                {
-                    return resp;
-                }
-            }
-            ApprovalOutcome::Denied { id, reason } => {
-                state
-                    .audit
-                    .record(
-                        AuditSeverity::Block,
-                        "approval",
-                        format!("Denied {} ({id}): {reason}", target.action),
-                    )
-                    .await;
-                return json_error(StatusCode::FORBIDDEN, "APPROVAL_DENIED", reason);
-            }
-            ApprovalOutcome::TimedOut { id } => {
-                state
-                    .audit
-                    .record(
-                        AuditSeverity::Block,
-                        "approval",
-                        format!("Timed out {} ({id}) -> fail-closed DENY", target.action),
-                    )
-                    .await;
-                return json_error(
-                    StatusCode::FORBIDDEN,
-                    "APPROVAL_TIMED_OUT",
-                    "human approval timed out (fail-closed DENY)",
-                );
-            }
-        }
-    }
-
-    if let Err(err) = session.inject_tap(target.x, target.y).await {
-        return json_error(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", err);
-    }
-
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "control",
-            format!(
-                "Executed {} at ({},{}) {}",
-                target.action,
-                target.x,
-                target.y,
-                target.label.as_deref().unwrap_or("")
-            ),
+    match state
+        .action_tap(
+            "hud",
+            TapParams {
+                node_id: req.node_id,
+                x: req.x,
+                y: req.y,
+                label: req.label,
+                force_approval: req.force_approval,
+            },
         )
-        .await;
-
-    Json(serde_json::json!({
-        "ok": true,
-        "action": target.action,
-        "x": target.x,
-        "y": target.y,
-        "approval_id": approval_used,
-    }))
-    .into_response()
+        .await
+    {
+        Ok(out) => Json(serde_json::json!({
+            "ok": true,
+            "action": out.action,
+            "x": out.x,
+            "y": out.y,
+            "approval_id": out.approval_id,
+        }))
+        .into_response(),
+        Err(err) => err.into_http_response(),
+    }
 }
 
 async fn handle_swipe(
@@ -462,34 +282,20 @@ async fn handle_swipe(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "swipe").await {
-        return resp;
-    }
-
-    let duration_ms = req.duration_ms.unwrap_or(280).clamp(40, 3000);
-    if let Err(err) = session
-        .inject_swipe(req.x1, req.y1, req.x2, req.y2, duration_ms)
+    match state
+        .action_swipe(
+            "hud",
+            req.x1,
+            req.y1,
+            req.x2,
+            req.y2,
+            req.duration_ms.unwrap_or(280),
+        )
         .await
     {
-        return json_error(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", err);
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => err.into_http_response(),
     }
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "control",
-            format!(
-                "Swipe ({},{}) -> ({},{}) in {duration_ms}ms",
-                req.x1, req.y1, req.x2, req.y2
-            ),
-        )
-        .await;
-
-    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn handle_key(
@@ -500,26 +306,10 @@ async fn handle_key(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "press_key").await {
-        return resp;
+    match state.action_press_key("hud", req.keycode).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "keycode": req.keycode })).into_response(),
+        Err(err) => err.into_http_response(),
     }
-
-    if let Err(err) = session.inject_keycode(req.keycode).await {
-        return json_error(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", err);
-    }
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "control",
-            format!("Injected Android keycode {}", req.keycode),
-        )
-        .await;
-    Json(serde_json::json!({ "ok": true, "keycode": req.keycode })).into_response()
 }
 
 async fn handle_text(
@@ -530,26 +320,10 @@ async fn handle_text(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "type_text").await {
-        return resp;
+    match state.action_type_text("hud", &req.text).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => err.into_http_response(),
     }
-
-    if let Err(err) = session.inject_text(&req.text).await {
-        return json_error(StatusCode::BAD_REQUEST, "TEXT_REJECTED", err);
-    }
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "control",
-            format!("Injected {} bytes of text", req.text.len()),
-        )
-        .await;
-    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn handle_open_url(
@@ -560,41 +334,10 @@ async fn handle_open_url(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    let validated = match validate_open_url(&req.url) {
-        Ok(u) => u,
-        Err(err) => {
-            state
-                .audit
-                .record(
-                    AuditSeverity::Block,
-                    "uri_guard",
-                    format!("Rejected open_url '{}': {err}", req.url),
-                )
-                .await;
-            return json_error(StatusCode::FORBIDDEN, "URI_BLOCKED", err);
-        }
-    };
-
-    let session = match require_active_session(&state).await {
-        Ok(s) => s,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = enforce_vault_clear(&state, &session, "open_url").await {
-        return resp;
+    match state.action_open_url("hud", &req.url).await {
+        Ok(validated) => Json(serde_json::json!({ "ok": true, "url": validated })).into_response(),
+        Err(err) => err.into_http_response(),
     }
-
-    if let Err(err) = session.adb().open_url(session.serial(), &validated).await {
-        return json_error(StatusCode::BAD_GATEWAY, "OPEN_URL_FAILED", err);
-    }
-    state
-        .audit
-        .record(
-            AuditSeverity::Info,
-            "uri_guard",
-            format!("Opened {validated}"),
-        )
-        .await;
-    Json(serde_json::json!({ "ok": true, "url": validated })).into_response()
 }
 
 async fn handle_resolve_approval(
@@ -921,24 +664,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_enforces_bearer_token_and_uri_guard() {
+    async fn api_and_http_mcp_enforce_bearer_token_and_uri_guard() {
         let (state, token) = test_state();
         let app = build_router(state);
 
-        // Missing Bearer token -> 401
-        let unauth = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/status")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        // Missing Bearer token -> 401 on REST and /mcp
+        for uri in ["/api/status", "/mcp"] {
+            let method = if uri == "/mcp" {
+                Method::POST
+            } else {
+                Method::GET
+            };
+            let body = if uri == "/mcp" {
+                Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            } else {
+                Body::empty()
+            };
+            let unauth = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(body)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        }
 
-        // Valid Bearer token -> 200
+        // Valid Bearer token -> 200 on /api/status and /mcp
         let authed = app
             .clone()
             .oneshot(
@@ -951,6 +708,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authed.status(), StatusCode::OK);
+
+        let mcp_ping = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_ping.status(), StatusCode::OK);
 
         // Dangerous URI scheme rejected with 403 before touching device
         let blocked_uri = app

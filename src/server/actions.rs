@@ -1,0 +1,528 @@
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+
+use crate::adb::client::{AdbClient, AdbDevice};
+use crate::adb::screenshot::{
+    crop_and_resize_png, encode_vault_blank_png, CropRegion, CroppedImage,
+};
+use crate::adb::ui_tree::{parse_and_prune_ui_tree, PrunedUiTree};
+use crate::policy::approval::{ActionTarget, ApprovalOutcome, RiskVerdict};
+use crate::policy::audit::AuditSeverity;
+use crate::policy::uri::validate_open_url;
+use crate::policy::vault::VaultState;
+use crate::scrcpy::session::ScrcpySession;
+use crate::server::AppState;
+
+#[derive(Debug, Clone)]
+pub struct ActionError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub vault: Option<Box<VaultState>>,
+}
+
+impl ActionError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            vault: None,
+        }
+    }
+
+    pub fn into_http_response(self) -> Response {
+        let mut body = serde_json::json!({
+            "ok": false,
+            "code": self.code,
+            "error": self.message,
+        });
+        if let Some(vault) = self.vault {
+            body["vault"] = serde_json::to_value(vault).unwrap_or(serde_json::Value::Null);
+        }
+        (self.status, Json(body)).into_response()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TapParams {
+    pub node_id: Option<u32>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub label: Option<String>,
+    pub force_approval: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TapOutcome {
+    pub action: String,
+    pub x: i32,
+    pub y: i32,
+    pub label: Option<String>,
+    pub approval_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScreenshotCropParams {
+    pub node_id: Option<u32>,
+    pub region: Option<CropRegion>,
+    pub padding: u32,
+    pub max_dim: u32,
+}
+
+impl AppState {
+    pub async fn require_session(&self) -> Result<Arc<ScrcpySession>, ActionError> {
+        self.session.clone().ok_or_else(|| {
+            ActionError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "NO_DEVICE_SESSION",
+                "no active Android scrcpy session connected",
+            )
+        })
+    }
+
+    pub async fn enforce_vault_clear(
+        &self,
+        session: &ScrcpySession,
+        source: &str,
+        action: &str,
+    ) -> Result<(), ActionError> {
+        let vault_state = session.verify_vault_live(&self.vault).await;
+        if vault_state.blocked {
+            let pkg = vault_state
+                .foreground_package
+                .as_deref()
+                .unwrap_or("<unknown>");
+            let rule = vault_state
+                .matched_rule
+                .as_deref()
+                .unwrap_or("fail-closed-unknown");
+            self.audit
+                .record(
+                    AuditSeverity::Block,
+                    "vault",
+                    format!(
+                        "[{source}] Blocked `{action}` while protected/unknown app '{pkg}' active ({rule})"
+                    ),
+                )
+                .await;
+            return Err(ActionError {
+                status: StatusCode::FORBIDDEN,
+                code: "PROTECTED_APP_ACTIVE",
+                message: format!(
+                    "action '{action}' blocked by Protected App Vault (foreground: '{pkg}', rule: '{rule}')"
+                ),
+                vault: Some(Box::new(vault_state)),
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn action_list_devices(&self) -> Result<Vec<AdbDevice>, ActionError> {
+        let adb = match &self.session {
+            Some(s) => s.adb().clone(),
+            None => AdbClient::discover().map_err(|e| {
+                ActionError::new(StatusCode::SERVICE_UNAVAILABLE, "ADB_UNAVAILABLE", e)
+            })?,
+        };
+        adb.list_devices()
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "ADB_ERROR", e))
+    }
+
+    pub async fn action_get_ui_tree(&self, source: &str) -> Result<PrunedUiTree, ActionError> {
+        let session = self.require_session().await?;
+        if let Err(err) = self
+            .enforce_vault_clear(&session, source, "get_ui_tree")
+            .await
+        {
+            *self.latest_ui_tree.write().await = None;
+            let _ = self.ui_tree_events.send(None);
+            return Err(err);
+        }
+
+        let xml = session
+            .adb()
+            .dump_ui_hierarchy_xml(session.serial())
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "UI_DUMP_FAILED", e))?;
+
+        let (w, h) = session.video_dimensions().await;
+        let pruned =
+            parse_and_prune_ui_tree(&xml, w, h, &self.approval_gate, self.scanner.as_ref())
+                .map_err(|e| {
+                    ActionError::new(StatusCode::INTERNAL_SERVER_ERROR, "UI_PARSE_FAILED", e)
+                })?;
+
+        *self.latest_ui_tree.write().await = Some(pruned.clone());
+        let _ = self.ui_tree_events.send(Some(pruned.clone()));
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "ui_tree" },
+                format!(
+                    "[{source}] Pruned UI tree: {}/{} nodes kept (-{}% noise)",
+                    pruned.kept_nodes, pruned.total_raw_nodes, pruned.reduction_percent
+                ),
+            )
+            .await;
+
+        Ok(pruned)
+    }
+
+    pub async fn action_screenshot_crop(
+        &self,
+        source: &str,
+        params: ScreenshotCropParams,
+    ) -> Result<CroppedImage, ActionError> {
+        let session = self.require_session().await?;
+
+        // Fail-closed: return a dark blank placeholder PNG without calling screencap when Vault is active.
+        if self
+            .enforce_vault_clear(&session, source, "screenshot_crop")
+            .await
+            .is_err()
+        {
+            return encode_vault_blank_png()
+                .map_err(|e| ActionError::new(StatusCode::INTERNAL_SERVER_ERROR, "PNG_ERROR", e));
+        }
+
+        let region = if let Some(node_id) = params.node_id {
+            let maybe_node = self
+                .latest_ui_tree
+                .read()
+                .await
+                .as_ref()
+                .and_then(|t| t.nodes.iter().find(|n| n.id == node_id).cloned());
+            let Some(node) = maybe_node else {
+                return Err(ActionError::new(
+                    StatusCode::BAD_REQUEST,
+                    "NODE_NOT_FOUND",
+                    format!("UI node [{node_id}] not found; call get_ui_tree first"),
+                ));
+            };
+            Some(CropRegion {
+                x: node.bounds.x,
+                y: node.bounds.y,
+                width: node.bounds.width,
+                height: node.bounds.height,
+            })
+        } else {
+            params.region
+        };
+
+        let raw_png = session
+            .adb()
+            .screencap_png(session.serial())
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SCREENCAP_FAILED", e))?;
+
+        // Re-check vault after screencap before releasing bytes (guards against app switch mid-capture).
+        if self
+            .enforce_vault_clear(&session, source, "screenshot_crop_post")
+            .await
+            .is_err()
+        {
+            return encode_vault_blank_png()
+                .map_err(|e| ActionError::new(StatusCode::INTERNAL_SERVER_ERROR, "PNG_ERROR", e));
+        }
+
+        let (video_w, video_h) = session.video_dimensions().await;
+        let max_dim = if params.max_dim == 0 {
+            640
+        } else {
+            params.max_dim
+        };
+        let cropped =
+            crop_and_resize_png(&raw_png, video_w, video_h, region, params.padding, max_dim)
+                .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "CROP_FAILED", e))?;
+
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "screenshot" },
+                format!(
+                    "[{source}] Cropped screenshot {}x{} ({} bytes)",
+                    cropped.width,
+                    cropped.height,
+                    cropped.png_bytes.len()
+                ),
+            )
+            .await;
+
+        Ok(cropped)
+    }
+
+    pub async fn action_tap(
+        &self,
+        source: &str,
+        req: TapParams,
+    ) -> Result<TapOutcome, ActionError> {
+        let session = self.require_session().await?;
+        self.enforce_vault_clear(&session, source, "tap").await?;
+
+        let (screen_width, screen_height) = session.video_dimensions().await;
+        let target = if let Some(node_id) = req.node_id {
+            let maybe_node = self
+                .latest_ui_tree
+                .read()
+                .await
+                .as_ref()
+                .and_then(|t| t.nodes.iter().find(|n| n.id == node_id).cloned());
+            let Some(node) = maybe_node else {
+                return Err(ActionError::new(
+                    StatusCode::BAD_REQUEST,
+                    "NODE_NOT_FOUND",
+                    format!("UI node [{node_id}] not found; call get_ui_tree first"),
+                ));
+            };
+            ActionTarget {
+                action: format!("tap_node[{node_id}]"),
+                x: node.center_x,
+                y: node.center_y,
+                screen_width,
+                screen_height,
+                bounds: Some(node.bounds),
+                label: Some(node.label),
+                resource_id: node.resource_id,
+                raw_coordinate_tap: false,
+                force_approval: req.force_approval,
+            }
+        } else {
+            let (Some(x), Some(y)) = (req.x, req.y) else {
+                return Err(ActionError::new(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_TAP",
+                    "either `node_id` or both `x` and `y` must be provided",
+                ));
+            };
+            ActionTarget {
+                action: "tap_xy".to_string(),
+                x,
+                y,
+                screen_width,
+                screen_height,
+                bounds: None,
+                label: req.label,
+                resource_id: None,
+                raw_coordinate_tap: true,
+                force_approval: req.force_approval,
+            }
+        };
+
+        let mut approval_used = None;
+        if let RiskVerdict::RequireApproval { reason } = self.approval_gate.classify(&target) {
+            self.audit
+                .record(
+                    AuditSeverity::Warn,
+                    "approval",
+                    format!(
+                        "[{source}] Holding {} at ({},{}) for red-crosshair approval: {reason}",
+                        target.action, target.x, target.y
+                    ),
+                )
+                .await;
+            match self.approval_gate.request_approval(&target, reason).await {
+                ApprovalOutcome::Allowed { id } => {
+                    approval_used = Some(id);
+                    // Re-check vault after human confirmation to eliminate TOCTOU app-switch race.
+                    self.enforce_vault_clear(&session, source, "tap_post_approval")
+                        .await?;
+                }
+                ApprovalOutcome::Denied { id, reason } => {
+                    self.audit
+                        .record(
+                            AuditSeverity::Block,
+                            "approval",
+                            format!("[{source}] Denied {} ({id}): {reason}", target.action),
+                        )
+                        .await;
+                    return Err(ActionError::new(
+                        StatusCode::FORBIDDEN,
+                        "APPROVAL_DENIED",
+                        reason,
+                    ));
+                }
+                ApprovalOutcome::TimedOut { id } => {
+                    self.audit
+                        .record(
+                            AuditSeverity::Block,
+                            "approval",
+                            format!(
+                                "[{source}] Timed out {} ({id}) -> fail-closed DENY",
+                                target.action
+                            ),
+                        )
+                        .await;
+                    return Err(ActionError::new(
+                        StatusCode::FORBIDDEN,
+                        "APPROVAL_TIMED_OUT",
+                        "human approval timed out (fail-closed DENY)",
+                    ));
+                }
+            }
+        }
+
+        session
+            .inject_tap(target.x, target.y)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", e))?;
+
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "control" },
+                format!(
+                    "[{source}] Executed {} at ({},{}) {}",
+                    target.action,
+                    target.x,
+                    target.y,
+                    target.label.as_deref().unwrap_or("")
+                ),
+            )
+            .await;
+
+        Ok(TapOutcome {
+            action: target.action,
+            x: target.x,
+            y: target.y,
+            label: target.label,
+            approval_id: approval_used,
+        })
+    }
+
+    pub async fn action_swipe(
+        &self,
+        source: &str,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        duration_ms: u32,
+    ) -> Result<u32, ActionError> {
+        let session = self.require_session().await?;
+        self.enforce_vault_clear(&session, source, "swipe").await?;
+        let duration_ms = duration_ms.clamp(40, 3000);
+        session
+            .inject_swipe(x1, y1, x2, y2, duration_ms)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", e))?;
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "control" },
+                format!("[{source}] Swipe ({x1},{y1}) -> ({x2},{y2}) in {duration_ms}ms"),
+            )
+            .await;
+        Ok(duration_ms)
+    }
+
+    pub async fn action_press_key(&self, source: &str, keycode: i32) -> Result<(), ActionError> {
+        let session = self.require_session().await?;
+        self.enforce_vault_clear(&session, source, "press_key")
+            .await?;
+        session
+            .inject_keycode(keycode)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "CONTROL_FAILED", e))?;
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "control" },
+                format!("[{source}] Injected Android keycode {keycode}"),
+            )
+            .await;
+        Ok(())
+    }
+
+    pub async fn action_type_text(&self, source: &str, text: &str) -> Result<(), ActionError> {
+        let session = self.require_session().await?;
+        self.enforce_vault_clear(&session, source, "type_text")
+            .await?;
+        session
+            .inject_text(text)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "TEXT_REJECTED", e))?;
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "control" },
+                format!("[{source}] Injected {} bytes of text", text.len()),
+            )
+            .await;
+        Ok(())
+    }
+
+    pub async fn action_open_url(
+        &self,
+        source: &str,
+        raw_url: &str,
+    ) -> Result<String, ActionError> {
+        let validated = match validate_open_url(raw_url) {
+            Ok(u) => u,
+            Err(err) => {
+                self.audit
+                    .record(
+                        AuditSeverity::Block,
+                        "uri_guard",
+                        format!("[{source}] Rejected open_url '{raw_url}': {err}"),
+                    )
+                    .await;
+                return Err(ActionError::new(StatusCode::FORBIDDEN, "URI_BLOCKED", err));
+            }
+        };
+
+        let session = self.require_session().await?;
+        self.enforce_vault_clear(&session, source, "open_url")
+            .await?;
+        session
+            .adb()
+            .open_url(session.serial(), &validated)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "OPEN_URL_FAILED", e))?;
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                "uri_guard",
+                format!("[{source}] Opened {validated}"),
+            )
+            .await;
+        Ok(validated)
+    }
+}
+
+/// Maps standard Android key names (or raw numeric keycodes) to Android `KeyEvent.KEYCODE_*` ints.
+pub fn parse_android_key(value: &serde_json::Value) -> Result<i32, String> {
+    if let Some(code) = value.as_i64() {
+        return i32::try_from(code).map_err(|_| format!("keycode out of range: {code}"));
+    }
+    if let Some(name) = value.as_str() {
+        let key = name.trim().to_ascii_lowercase();
+        if let Ok(parsed) = key.parse::<i32>() {
+            return Ok(parsed);
+        }
+        return match key.as_str() {
+            "home" => Ok(3),
+            "back" => Ok(4),
+            "volume_up" => Ok(24),
+            "volume_down" => Ok(25),
+            "power" => Ok(26),
+            "tab" => Ok(61),
+            "space" => Ok(62),
+            "enter" => Ok(66),
+            "delete" | "backspace" => Ok(67),
+            "menu" => Ok(82),
+            "search" => Ok(84),
+            "escape" | "esc" => Ok(111),
+            "recents" | "app_switch" | "overview" => Ok(187),
+            other => Err(format!(
+                "unknown Android key '{other}' (use numeric keycode or home/back/enter/delete/recents/volume_up/volume_down/power)"
+            )),
+        };
+    }
+    Err("`key` / `keycode` must be an integer or key name string".to_string())
+}

@@ -6,13 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 
 use scrcpy_shield::adb::client::AdbClient;
 use scrcpy_shield::adb::server_jar::{
     resolve_server_jar, SCRCPY_SERVER_SHA256, SCRCPY_SERVER_VERSION,
 };
-use scrcpy_shield::cli::{parse_args, print_help, Command, DoctorArgs, ServeArgs, VERSION};
+use scrcpy_shield::cli::{
+    parse_args, print_help, Command, DoctorArgs, McpArgs, ServeArgs, VERSION,
+};
+use scrcpy_shield::mcp::run_stdio_server;
 use scrcpy_shield::policy::approval::ApprovalGate;
 use scrcpy_shield::policy::audit::{AuditLog, AuditSeverity};
 use scrcpy_shield::policy::auth::{validate_bind_addr, BearerToken};
@@ -43,6 +46,13 @@ async fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("serve error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(Command::Mcp(args)) => match run_mcp(args).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("mcp error: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -121,12 +131,16 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     Ok(())
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), String> {
+async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySession>), String> {
     let bind_addr = validate_bind_addr(&args.bind, args.allow_lan)?;
-    let token = match args.token {
-        Some(custom) => BearerToken::from_user(custom)?,
+    let token = match &args.token {
+        Some(custom) => BearerToken::from_user(custom.clone())?,
         None => BearerToken::generate()?,
     };
+    let approval_gate = ApprovalGate::with_patterns(
+        Duration::from_secs(args.approval_timeout_secs),
+        &args.approve_patterns,
+    )?;
 
     let adb = AdbClient::discover()?;
     let device = adb.resolve_device(args.serial.as_deref()).await?;
@@ -134,16 +148,15 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         resolve_server_jar(args.scrcpy_server.as_deref(), args.auto_download_server).await?;
 
     let vault = ProtectedAppVault::new(&args.extra_protected_packages);
-    let approval_gate = ApprovalGate::new(Duration::from_secs(args.approval_timeout_secs));
     let audit = AuditLog::new();
     let scanner: Arc<dyn PromptInjectionScanner> = Arc::new(ReservedOnnxScanner);
 
     let session = ScrcpySession::start(
         adb,
-        device.clone(),
+        device,
         &server_jar.path,
         StreamConfig {
-            codec: args.codec,
+            codec: args.codec.clone(),
             max_fps: args.max_fps,
             max_size: args.max_size,
             bit_rate: args.bit_rate,
@@ -156,29 +169,36 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     let (ui_tree_events, _) = broadcast::channel(16);
     let state = AppState {
         bind_addr,
-        token: token.clone(),
-        vault: vault.clone(),
+        token,
+        vault,
         approval_gate,
-        audit: audit.clone(),
+        audit,
         scanner,
         session: Some(session.clone()),
         latest_ui_tree: Arc::new(RwLock::new(None)),
         ui_tree_events,
     };
 
-    let listener = TcpListener::bind(bind_addr)
+    Ok((state, session))
+}
+
+async fn run_serve(args: ServeArgs) -> Result<(), String> {
+    let (state, session) = bootstrap_runtime(&args).await?;
+
+    let listener = TcpListener::bind(state.bind_addr)
         .await
-        .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
+        .map_err(|e| format!("failed to bind {}: {e}", state.bind_addr))?;
     let actual_addr = listener
         .local_addr()
         .map_err(|e| format!("failed to inspect bound address: {e}"))?;
 
     let status = session.status().await;
-    audit
+    state
+        .audit
         .record(
             AuditSeverity::Info,
             "gateway",
-            format!("Listening on http://{actual_addr} (Bearer auth enforced)"),
+            format!("Listening on http://{actual_addr} (HTTP MCP /mcp + 60fps HUD)"),
         )
         .await;
 
@@ -187,9 +207,10 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     println!("Bind Address : http://{actual_addr}");
     println!(
         "HUD URL      : http://{actual_addr}/#token={}",
-        token.as_str()
+        state.token.as_str()
     );
-    println!("Bearer Token : {}", token.as_str());
+    println!("MCP HTTP URL : http://{actual_addr}/mcp (Authorization: Bearer <token>)");
+    println!("Bearer Token : {}", state.token.as_str());
     println!(
         "Device       : {} ({}, {}x{} {})",
         status.serial,
@@ -199,8 +220,9 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         status.codec.as_deref().unwrap_or("h264")
     );
     println!(
-        "Security     : {} vault rules | approval timeout {}s | ONNX slot: joey-zhou/shield-onnx-bi",
-        vault.rule_count(),
+        "Security     : {} vault rules | {} custom regexes | approval timeout {}s | ONNX slot: joey-zhou/shield-onnx-bi",
+        state.vault.rule_count(),
+        args.approve_patterns.len(),
         args.approval_timeout_secs
     );
     println!("Press Ctrl+C to stop and cleanly release the ADB tunnel.");
@@ -214,6 +236,49 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
 
     session.shutdown().await;
     Ok(())
+}
+
+async fn run_mcp(args: McpArgs) -> Result<(), String> {
+    let (state, session) = bootstrap_runtime(&args.serve).await?;
+    let (hud_shutdown_tx, mut hud_shutdown_rx) = watch::channel(false);
+
+    let hud_handle = if args.enable_hud {
+        let listener = TcpListener::bind(state.bind_addr)
+            .await
+            .map_err(|e| format!("failed to bind companion HUD {}: {e}", state.bind_addr))?;
+        let actual_addr = listener
+            .local_addr()
+            .map_err(|e| format!("failed to inspect HUD bound address: {e}"))?;
+
+        // All diagnostics go strictly to stderr so stdout remains pure JSON-RPC 2.0 MCP frames.
+        eprintln!(
+            "[scrcpy-shield mcp] Companion 60fps HUD: http://{actual_addr}/#token={}",
+            state.token.as_str()
+        );
+        eprintln!(
+            "[scrcpy-shield mcp] HTTP MCP endpoint : http://{actual_addr}/mcp (Bearer auth required)"
+        );
+
+        let app = build_router(state.clone());
+        Some(tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = hud_shutdown_rx.changed().await;
+                })
+                .await;
+        }))
+    } else {
+        eprintln!("[scrcpy-shield mcp] Running in headless stdio mode (--no-hud)");
+        None
+    };
+
+    let result = run_stdio_server(state).await;
+    let _ = hud_shutdown_tx.send(true);
+    if let Some(handle) = hud_handle {
+        let _ = handle.await;
+    }
+    session.shutdown().await;
+    result
 }
 
 async fn shutdown_signal() {

@@ -1,4 +1,5 @@
 pub mod client;
+pub mod screenshot;
 pub mod server_jar;
 pub mod ui_tree;
 
@@ -7,6 +8,7 @@ mod tests {
     use std::time::Duration;
 
     use super::client::{parse_adb_devices, parse_foreground_app};
+    use super::screenshot::{crop_and_resize_png, encode_vault_blank_png, CropRegion};
     use super::ui_tree::{parse_and_prune_ui_tree, parse_bounds};
     use crate::policy::approval::ApprovalGate;
     use crate::scanner::ReservedOnnxScanner;
@@ -100,5 +102,32 @@ WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
             Some((10, 20, 100, 200))
         );
         assert!(parse_bounds("invalid").is_none());
+    }
+
+    #[test]
+    fn crops_png_with_video_coordinate_mapping_and_encodes_vault_placeholder() {
+        let blank = encode_vault_blank_png().expect("blank placeholder");
+        assert!(blank.vault_masked);
+        assert_eq!((blank.width, blank.height), (320, 180));
+        assert!(blank.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Crop a 160x90 video-space region from the 320x180 PNG -> maps to 160x90.
+        let cropped = crop_and_resize_png(
+            &blank.png_bytes,
+            160,
+            90,
+            Some(CropRegion {
+                x: 20,
+                y: 10,
+                width: 40,
+                height: 30,
+            }),
+            0,
+            640,
+        )
+        .expect("crop png");
+        assert!(!cropped.vault_masked);
+        assert_eq!((cropped.width, cropped.height), (80, 60));
+        assert!(cropped.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

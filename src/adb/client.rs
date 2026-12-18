@@ -235,7 +235,25 @@ impl AdbClient {
         Ok(xml)
     }
 
+    pub async fn screencap_png(&self, serial: &str) -> Result<Vec<u8>, String> {
+        let bytes = self
+            .run_bytes(
+                &["-s", serial, "exec-out", "screencap", "-p"],
+                Duration::from_secs(10),
+            )
+            .await?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("adb screencap did not return a valid PNG stream".to_string());
+        }
+        Ok(bytes)
+    }
+
     async fn run_output(&self, args: &[&str], limit: Duration) -> Result<String, String> {
+        let bytes = self.run_bytes(args, limit).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn run_bytes(&self, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
         let mut cmd = Command::new(&self.adb_path);
         cmd.args(args)
             .stdin(Stdio::null())
@@ -258,9 +276,9 @@ impl AdbClient {
             })?
             .map_err(|e| format!("adb execution error: {e}"))?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
             return Err(format!(
                 "adb `{}` failed (exit {:?}): {}{}",
                 args.join(" "),
@@ -274,7 +292,7 @@ impl AdbClient {
             ));
         }
 
-        Ok(stdout)
+        Ok(output.stdout)
     }
 }
 
