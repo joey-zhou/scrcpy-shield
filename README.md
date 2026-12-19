@@ -173,6 +173,12 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 
 ---
 
+## MCP Directory & Inspector
+
+You can also browse `scrcpy-shield` on the [Glama MCP Servers Directory](https://glama.ai/mcp/servers) (listing: [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)) to inspect its 9 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
+
+---
+
 ## Acknowledgments & License
 
 - Built to interoperate cleanly with [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) and standard MCP clients.
