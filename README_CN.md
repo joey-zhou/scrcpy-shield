@@ -12,6 +12,8 @@
 [![Twin](https://img.shields.io/badge/PC%20双子星-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-joey-zhou-scrcpy-shield-ad317bf3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-joey-zhou-scrcpy-shield-ad317bf3)
+
 [English](./README.md) | 简体中文
 
 </div>
