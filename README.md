@@ -10,6 +10,7 @@
 [![Binary Size](https://img.shields.io/badge/Binary-1.5MB%20Single%20File-brightgreen.svg)](#quick-start)
 [![Security](https://img.shields.io/badge/Default-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#security-firewall)
 [![Twin](https://img.shields.io/badge/PC%20Twin-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
+[![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
 English | [简体中文](./README_CN.md)
