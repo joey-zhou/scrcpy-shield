@@ -10,6 +10,14 @@ description = "Lightweight Rust security firewall, MCP gateway, and 60fps browse
 repository = "https://github.com/joey-zhou/scrcpy-shield"
 keywords = ["scrcpy", "android", "mcp", "security", "firewall"]
 categories = ["command-line-utilities", "development-tools"]
+include = [
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/build.rs",
+    "/src/**",
+    "/web/dist/**",
+]
 
 [features]
 default = []
