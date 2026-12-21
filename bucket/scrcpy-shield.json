@@ -1,0 +1,26 @@
+{
+    "version": "0.1.1",
+    "description": "Single-binary Rust security firewall, MCP gateway, and 60fps browser WebCodecs HUD for AI agents controlling real Android devices over scrcpy.",
+    "homepage": "https://github.com/joey-zhou/scrcpy-shield",
+    "license": "Apache-2.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/joey-zhou/scrcpy-shield/releases/download/v0.1.1/scrcpy-shield-x86_64-pc-windows-msvc.zip",
+            "hash": "645d7463f975ea9a03f5cc218719e515c171b5c31e2ab7c100993767f4b4773b"
+        }
+    },
+    "bin": "scrcpy-shield.exe",
+    "checkver": {
+        "github": "https://github.com/joey-zhou/scrcpy-shield"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/joey-zhou/scrcpy-shield/releases/download/v$version/scrcpy-shield-x86_64-pc-windows-msvc.zip",
+                "hash": {
+                    "url": "https://github.com/joey-zhou/scrcpy-shield/releases/download/v$version/checksums.txt"
+                }
+            }
+        }
+    }
+}
