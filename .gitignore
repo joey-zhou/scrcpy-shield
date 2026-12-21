@@ -30,6 +30,12 @@ logs/
 *.mp4
 *.png
 
+# Python bytecode
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+
 # IDE & OS
 .idea/
 .vscode/
