@@ -4,6 +4,7 @@
 
 **`<2MB`（实测 `1.5MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
 
+[![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
@@ -57,6 +58,9 @@
 ### 1. 一行安装或源码编译
 
 ```bash
+# Cargo（Rust 1.82+，已内置编译好的 60fps WebCodecs HUD）
+cargo install scrcpy-shield
+
 # macOS / Linux（SHA-256 校验单二进制）
 curl -fsSL https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.sh | sh
 ```

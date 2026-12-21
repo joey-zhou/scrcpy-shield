@@ -4,6 +4,7 @@
 
 **A `<2MB` (`1.5MB` measured), `#![forbid(unsafe_code)]` Rust security firewall, MCP gateway, and zero-install 60fps browser WebCodecs HUD for AI agents controlling real Android devices over `scrcpy`.**
 
+[![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
@@ -93,6 +94,9 @@ flowchart LR
 ### 1. 1-Line Install or Build from Source
 
 ```bash
+# Cargo (Rust 1.82+, includes prebuilt 60fps WebCodecs HUD)
+cargo install scrcpy-shield
+
 # macOS / Linux (SHA-256 verified single binary)
 curl -fsSL https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.sh | sh
 ```
