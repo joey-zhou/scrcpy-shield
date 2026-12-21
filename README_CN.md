@@ -10,6 +10,7 @@
 [![Binary Size](https://img.shields.io/badge/Binary-1.5MB%20单文件-brightgreen.svg)](#快速上手)
 [![Security](https://img.shields.io/badge/默认安全-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#核心安全防线)
 [![Twin](https://img.shields.io/badge/PC%20双子星-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
+[![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
 [English](./README.md) | 简体中文
@@ -53,9 +54,23 @@
 
 ## 快速上手
 
-### 1. 下载或源码编译
+### 1. 一行安装或源码编译
 
-直接从 [GitHub Releases](https://github.com/joey-zhou/scrcpy-shield/releases) 下载 Windows / macOS / Linux 单二进制，或源码编译（全部公共源，零私有依赖）：
+```bash
+# macOS / Linux（SHA-256 校验单二进制）
+curl -fsSL https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell（SHA-256 校验单二进制）
+irm https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.ps1 | iex
+
+# 或通过 Windows Scoop 安装
+scoop bucket add scrcpy-shield https://github.com/joey-zhou/scrcpy-shield
+scoop install scrcpy-shield
+```
+
+也可以直接从 [GitHub Releases](https://github.com/joey-zhou/scrcpy-shield/releases) 下载，或源码编译（全部公共源，零私有依赖）：
 
 ```bash
 git clone https://github.com/joey-zhou/scrcpy-shield.git

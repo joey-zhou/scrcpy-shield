@@ -1,10 +1,11 @@
 [package]
 name = "scrcpy-shield"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.82"
 authors = ["JoeyZhou"]
 license = "Apache-2.0"
+readme = "README.md"
 description = "Lightweight Rust security firewall, MCP gateway, and 60fps browser WebCodecs HUD for Android AI screen agents over scrcpy."
 repository = "https://github.com/joey-zhou/scrcpy-shield"
 keywords = ["scrcpy", "android", "mcp", "security", "firewall"]

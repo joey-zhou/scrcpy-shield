@@ -459,7 +459,7 @@ onBeforeUnmount(() => {
             :class="{ blocked: vault.blocked, pending: !vault.blocked && !!activeApproval }"
           />
           <span>scrcpy-shield</span>
-          <span class="pill">{{ status?.version ?? "0.1.0" }}</span>
+          <span class="pill">{{ status?.version ?? "0.1.1" }}</span>
         </div>
         <div class="pill-row">
           <span class="pill" :class="vault.blocked ? 'danger' : 'safe'">

@@ -90,9 +90,23 @@ flowchart LR
 
 ## Quick Start
 
-### 1. Download or Build
+### 1. 1-Line Install or Build from Source
 
-Download prebuilt Windows / macOS / Linux single binaries from [GitHub Releases](https://github.com/joey-zhou/scrcpy-shield/releases), or build from source (public `crates.io` + `npm` only):
+```bash
+# macOS / Linux (SHA-256 verified single binary)
+curl -fsSL https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell (SHA-256 verified single binary)
+irm https://raw.githubusercontent.com/joey-zhou/scrcpy-shield/main/install.ps1 | iex
+
+# Or via Windows Scoop
+scoop bucket add scrcpy-shield https://github.com/joey-zhou/scrcpy-shield
+scoop install scrcpy-shield
+```
+
+Or download directly from [GitHub Releases](https://github.com/joey-zhou/scrcpy-shield/releases) / build from source (public `crates.io` + `npm` only):
 
 ```bash
 git clone https://github.com/joey-zhou/scrcpy-shield.git
