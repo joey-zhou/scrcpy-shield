@@ -134,7 +134,7 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     Ok(())
 }
 
-async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySession>), String> {
+async fn build_base_state(args: &ServeArgs) -> Result<AppState, String> {
     let bind_addr = validate_bind_addr(&args.bind, args.allow_lan)?;
     let token = match &args.token {
         Some(custom) => BearerToken::from_user(custom.clone())?,
@@ -144,11 +144,6 @@ async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySess
         Duration::from_secs(args.approval_timeout_secs),
         &args.approve_patterns,
     )?;
-
-    let adb = AdbClient::discover()?;
-    let device = adb.resolve_device(args.serial.as_deref()).await?;
-    let server_jar =
-        resolve_server_jar(args.scrcpy_server.as_deref(), args.auto_download_server).await?;
 
     let vault = ProtectedAppVault::new(&args.extra_protected_packages);
     let audit = AuditLog::new();
@@ -170,7 +165,30 @@ async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySess
     let scanner: Arc<dyn PromptInjectionScanner> =
         Arc::new(ScreenInjectionScanner::new(sidecar_cfg)?);
 
-    let session = ScrcpySession::start(
+    let (ui_tree_events, _) = broadcast::channel(16);
+    Ok(AppState {
+        bind_addr,
+        token,
+        vault,
+        approval_gate,
+        audit,
+        scanner,
+        session: None,
+        latest_ui_tree: Arc::new(RwLock::new(None)),
+        ui_tree_events,
+    })
+}
+
+async fn attach_device_session(
+    args: &ServeArgs,
+    state: &AppState,
+) -> Result<Arc<ScrcpySession>, String> {
+    let adb = AdbClient::discover()?;
+    let device = adb.resolve_device(args.serial.as_deref()).await?;
+    let server_jar =
+        resolve_server_jar(args.scrcpy_server.as_deref(), args.auto_download_server).await?;
+
+    ScrcpySession::start(
         adb,
         device,
         &server_jar.path,
@@ -180,24 +198,16 @@ async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySess
             max_size: args.max_size,
             bit_rate: args.bit_rate,
         },
-        vault.clone(),
-        audit.clone(),
+        state.vault.clone(),
+        state.audit.clone(),
     )
-    .await?;
+    .await
+}
 
-    let (ui_tree_events, _) = broadcast::channel(16);
-    let state = AppState {
-        bind_addr,
-        token,
-        vault,
-        approval_gate,
-        audit,
-        scanner,
-        session: Some(session.clone()),
-        latest_ui_tree: Arc::new(RwLock::new(None)),
-        ui_tree_events,
-    };
-
+async fn bootstrap_runtime(args: &ServeArgs) -> Result<(AppState, Arc<ScrcpySession>), String> {
+    let mut state = build_base_state(args).await?;
+    let session = attach_device_session(args, &state).await?;
+    state.session = Some(session.clone());
     Ok((state, session))
 }
 
@@ -258,7 +268,22 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
 }
 
 async fn run_mcp(args: McpArgs) -> Result<(), String> {
-    let (state, session) = bootstrap_runtime(&args.serve).await?;
+    let mut state = build_base_state(&args.serve).await?;
+    let session = match attach_device_session(&args.serve, &state).await {
+        Ok(s) => {
+            state.session = Some(s.clone());
+            Some(s)
+        }
+        Err(reason) => {
+            // Allow stdio MCP introspection (initialize / tools/list) even when no Android device
+            // or ADB binary is attached in headless/containerized environments.
+            eprintln!(
+                "[scrcpy-shield mcp] Standby mode ({reason}); MCP introspection remains active."
+            );
+            None
+        }
+    };
+
     let (hud_shutdown_tx, mut hud_shutdown_rx) = watch::channel(false);
 
     let hud_handle = if args.enable_hud {
@@ -296,7 +321,9 @@ async fn run_mcp(args: McpArgs) -> Result<(), String> {
     if let Some(handle) = hud_handle {
         let _ = handle.await;
     }
-    session.shutdown().await;
+    if let Some(s) = session {
+        s.shutdown().await;
+    }
     result
 }
 

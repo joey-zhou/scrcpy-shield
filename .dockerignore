@@ -1,0 +1,13 @@
+.git
+.github
+AGENTS.md
+PLAN.md
+target
+Cargo.lock
+web/node_modules
+web/dist
+docs
+*.png
+*.gif
+*.mp4
+*.log

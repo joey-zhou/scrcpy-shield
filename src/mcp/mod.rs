@@ -1,9 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::adb::screenshot::CropRegion;
 use crate::cli::VERSION;
@@ -67,12 +70,15 @@ pub async fn run_stdio_server(state: AppState) -> Result<(), String> {
     let stdin = BufReader::new(tokio::io::stdin());
     let mut lines = stdin.lines();
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
+    let mut in_flight = JoinSet::new();
 
     while let Some(line) = lines
         .next_line()
         .await
         .map_err(|e| format!("failed reading MCP stdin: {e}"))?
     {
+        while in_flight.try_join_next().is_some() {}
+
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -89,12 +95,18 @@ pub async fn run_stdio_server(state: AppState) -> Result<(), String> {
 
         let state_cloned = state.clone();
         let stdout_cloned = stdout.clone();
-        tokio::spawn(async move {
+        in_flight.spawn(async move {
             if let Some(resp) = handle_jsonrpc_request(&state_cloned, req).await {
                 let _ = write_stdio_response(&stdout_cloned, &resp).await;
             }
         });
     }
+
+    // Drain in-flight introspection/fast responses before exiting on stdin EOF.
+    let _ = timeout(Duration::from_secs(2), async {
+        while in_flight.join_next().await.is_some() {}
+    })
+    .await;
 
     Ok(())
 }
@@ -158,6 +170,8 @@ pub async fn handle_jsonrpc_request(
             id,
             json!({ "tools": tool_definitions() }),
         )),
+        "resources/list" => Some(JsonRpcResponse::ok(id, json!({ "resources": [] }))),
+        "prompts/list" => Some(JsonRpcResponse::ok(id, json!({ "prompts": [] }))),
         "tools/call" => {
             let Some(name) = req.params.get("name").and_then(Value::as_str) else {
                 return Some(JsonRpcResponse::err(
@@ -692,6 +706,32 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("URI_BLOCKED"));
+
+        let resources = handle_jsonrpc_request(
+            &state,
+            JsonRpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(4)),
+                method: "resources/list".to_string(),
+                params: json!({}),
+            },
+        )
+        .await
+        .expect("resources list");
+        assert_eq!(resources.result.unwrap()["resources"], json!([]));
+
+        let prompts = handle_jsonrpc_request(
+            &state,
+            JsonRpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(5)),
+                method: "prompts/list".to_string(),
+                params: json!({}),
+            },
+        )
+        .await
+        .expect("prompts list");
+        assert_eq!(prompts.result.unwrap()["prompts"], json!([]));
 
         assert_eq!(parse_android_key(&json!("back")).unwrap(), 4);
         assert_eq!(parse_android_key(&json!("home")).unwrap(), 3);
