@@ -2,13 +2,13 @@
 
 # scrcpy-shield
 
-**`<2MB`（实测 `1.5MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
+**`<2MB`（实测 `1.7MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
 
 [![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-1.5MB%20单文件-brightgreen.svg)](#快速上手)
+[![Binary Size](https://img.shields.io/badge/Binary-1.7MB%20单文件-brightgreen.svg)](#快速上手)
 [![Security](https://img.shields.io/badge/默认安全-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#核心安全防线)
 [![Twin](https://img.shields.io/badge/PC%20双子星-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
 [![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
@@ -37,7 +37,7 @@
 3. **轮询延迟高且狂烧视觉 Token**：反复执行 `adb shell screencap` 延迟高达 500–800ms，每轮传全屏原图极度消耗视觉 Token。
 4. **Windows 真机兼容差、过程黑盒**：重型 Node/Python/Electron 技术栈在 Windows USB ADB 环境下频频掉链子，且看不到 Agent 下一步究竟要点哪。
 
-`scrcpy-shield` 用**单个约 `1.5MB` 的 Rust 二进制（`#![forbid(unsafe_code)]`）**外加**内嵌零安装 Vue 3 + WebCodecs 60fps 浏览器 HUD** 一次解决上述痛点——协议级复用成熟上游 `scrcpy-server` v3.1（绝不自研 Android 录屏编码器），在 AI Agent 与真机之间立起一道确定性 Fail-Closed 安全防火墙。
+`scrcpy-shield` 用**单个约 `1.7MB` 的 Rust 二进制（`#![forbid(unsafe_code)]`）**外加**内嵌零安装 Vue 3 + WebCodecs 60fps 浏览器 HUD** 一次解决上述痛点——协议级复用成熟上游 `scrcpy-server` v3.1（绝不自研 Android 录屏编码器），在 AI Agent 与真机之间立起一道确定性 Fail-Closed 安全防火墙。
 
 ### 核心能力对比
 
@@ -49,7 +49,7 @@
 | **屏幕提示词注入防护** | 无检查直接喂给 LLM | **内置 `<1ms` 隐形 Unicode/指令覆写脱敏 + 可选本地环回 ONNX 侧车（`joey-zhou/shield-onnx-bi`）** |
 | **画面与操控延迟** | `adb screencap` 约 500–800ms | **原生 `scrcpy-server` H.264/H.265 零重编码透传（60fps WebCodecs 硬解）** |
 | **视觉 Token 消耗** | 每轮传整张全屏截图 | **压缩编号无障碍树（过滤 68%–85% 空容器噪声）+ 按需局部裁图 `screenshot_crop`** |
-| **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.5MB` 单文件（Windows / macOS / Linux 原生运行）** |
+| **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.7MB` 单文件（Windows / macOS / Linux 原生运行）** |
 
 ---
 
@@ -83,38 +83,48 @@ cd web && npm ci && npm run build && cd ..
 cargo build --release
 ```
 
-### 2. 环境自检并自动拉取 SHA-256 校验版 `scrcpy-server`
+### 2. 30 秒离线体验屏幕注入拦截（无需插手机）
+
+```bash
+# 运行内置恶意短信 UI 树样例（<1ms 脱敏截断 + 红十字审批打标）
+scrcpy-shield demo-scan
+
+# 生成持久化策略文件（~/.scrcpy-shield/policy.toml）
+scrcpy-shield init-policy
+```
+
+### 3. 环境自检并自动拉取 SHA-256 校验版 `scrcpy-server`
 
 ```bash
 scrcpy-shield doctor --download
 ```
 
-### 3. 启动 60fps 浏览器 HUD + 带鉴权 HTTP MCP（`/mcp`）
+### 4. 启动 60fps 浏览器 HUD + 带鉴权 HTTP MCP（`/mcp`）
 
 ```bash
 scrcpy-shield serve
 ```
 
-在 Chrome / Edge 打开终端打印的 `HUD URL`（`http://127.0.0.1:7788/#token=...`），页面解锁后会自动从地址栏抹除 Token。
+在 Chrome / Edge 打开终端打印的 `HUD URL`（`http://127.0.0.1:7788/#token=...`），页面解锁后会自动从地址栏抹除 Token。右侧 **Security & Device** 卡片支持实时刷新并热切换多台 USB / 无线 ADB 设备。
 
-### 4. 接入 Claude Code / Cursor / OpenCode
+### 5. 接入 Claude Code / Cursor / OpenCode
 
 **方式 A · `stdio` 模式（自动伴生 60fps 浏览器 HUD 供实时监督与红十字审批）**
+
+将常用规则写入 `~/.scrcpy-shield/policy.toml`（`scrcpy-shield init-policy`）后，MCP 客户端配置保持极简：
 
 ```json
 {
   "mcpServers": {
     "android-shield": {
       "command": "scrcpy-shield",
-      "args": [
-        "mcp",
-        "--approve-pattern",
-        "(?i)transfer|confirm|支付|发送|删除"
-      ]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+（命令行参数 `--approve-pattern`、`--protect`、`--onnx-guard`、`--config` 始终优先覆盖 `policy.toml`。）
 
 **方式 B · 环回 HTTP MCP（`POST http://127.0.0.1:7788/mcp`）**
 
@@ -122,16 +132,17 @@ scrcpy-shield serve
 
 ---
 
-## 内置 9 个 MCP 工具
+## 内置 10 个 MCP 工具
 
 | 工具名 | 作用 | 安全策略 |
 |---|---|---|
 | `list_devices` | 列举 ADB 连接的 Android 设备与活跃会话 | 环回 + Bearer 鉴权 |
+| `select_device` | 热切换 `scrcpy` 活跃设备，支持先连接无线 ADB `host:port` | 严格 `host:port` 校验 + 平滑切换会话与 HUD 流 |
 | `get_ui_tree` | 抓取并剪枝无障碍树为 `[1] 文本 (x,y,w,h)`，同步在 HUD 叠加绿色编号框 | 保险箱 Fail-Closed 硬拦 + `<1ms`/ONNX 注入脱敏截断 |
 | `screenshot_crop` | 按 `node_id` 或 `(x,y,w,h)` 按需局部裁图返回 PNG | 保险箱激活时零截屏，直接返回纯黑红框占位 PNG |
 | `tap_node` | 按编号 `node_id` 精准点击控件 | 实时保险箱 + 红十字审批 + 审批后二次 TOCTOU 复核 |
 | `tap_xy` | 点击指定视频坐标 `(x, y)` | 强制触发红十字审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒） |
-| `swipe` | 平滑插值滑动手势 | 实时保险箱校验 |
+| `swipe` | 平滑插值滑动手势（`x1, y1, x2, y2, duration_ms`） | 实时保险箱校验 |
 | `type_text` | 经 `scrcpy` 控制通道注入 UTF-8 文本（`<=300` 字节） | 实时保险箱校验 |
 | `press_key` | 按键名（`home`/`back`/`enter`/`recents` 等）或键码触发按键 | 实时保险箱校验 |
 | `open_url` | 拉起 Android `VIEW` Intent 打开网页 | 仅放行 `http://` 与 `https://`，硬拦 `tel:`、`sms:`、`file:`、`content:`、`intent:`、USSD 与 Shell 注入字符 |
@@ -143,7 +154,9 @@ scrcpy-shield serve
 - **环回强锁 + 32 字节随机 Bearer Token**：未传 `--allow-lan` 严禁绑定 `0.0.0.0` 或局域网 IP；所有 `/api/*`、`/mcp`、`/ws/*` 均做恒定时间 Token 校验。
 - **Fail-Closed 敏感 App 保险箱**：持续监控实时显示层焦点（`dumpsys window displays`，自动规避历史 `LAST ANR` 残影），内置 44 条银行/支付宝/微信支付 Activity/2FA/密码管理/系统设置/权限弹窗规则，且未知前台包名一律按阻断处理；支持 `--protect <pkg>` 追加规则。
 - **红十字准星人工审批**：命中高危关键词或 `--approve-pattern <REGEX>` 时挂起 MCP 调用并在 60fps 画面对应坐标弹出红十字准星与倒计时进度条，按 `Space` 放行一次、按 `Esc` 或超时一律 `DENY`。
-- **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，并支持 `--onnx-guard` 对接仅限本地环回的 ONNX 侧车（[`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
+- **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，内置零手机依赖的 `scrcpy-shield demo-scan` 演示靶场（[examples/demo-screen-injection](./examples/demo-screen-injection/)），并附带开箱即用的本地环回 ONNX 侧车脚本（[examples/shield_sidecar.py](./examples/shield_sidecar.py)，对接 [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
+- **持久化策略文件（`~/.scrcpy-shield/policy.toml`）**：执行 `scrcpy-shield init-policy` 一次生成，自动在 `serve`、`mcp`、`doctor` 间复用自定义受保护包名、审批正则、超时与 ONNX 侧车配置。
+- **Official MCP Registry**：`io.github.joey-zhou/scrcpy-shield`（配套 OCI 镜像 `ghcr.io/joey-zhou/scrcpy-shield`）。
 
 ---
 

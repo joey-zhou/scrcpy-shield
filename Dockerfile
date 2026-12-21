@@ -13,6 +13,10 @@ COPY --from=hud-builder /src/web/dist ./web/dist
 RUN cargo build --release
 
 FROM debian:bookworm-slim
+LABEL io.modelcontextprotocol.server.name="io.github.joey-zhou/scrcpy-shield"
+LABEL org.opencontainers.image.source="https://github.com/joey-zhou/scrcpy-shield"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.description="Rust security firewall, MCP gateway, and 60fps WebCodecs HUD for AI agents on real Android devices."
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*

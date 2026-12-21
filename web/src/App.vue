@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ScrcpyWebCodecsPlayer } from "./decoder";
 import type {
+  AdbDevice,
   AuditEntry,
   PendingApprovalView,
   PrunedUiTree,
@@ -41,6 +42,12 @@ const decoderError = ref<string>("");
 const actionFeedback = ref<string>("");
 const urlInput = ref<string>("https://github.com/joey-zhou/scrcpy-shield");
 const loadingTree = ref<boolean>(false);
+const devices = ref<AdbDevice[]>([]);
+const selectedSerial = ref<string>("");
+const wirelessInput = ref<string>("");
+const switchingDevice = ref<boolean>(false);
+const connectingWireless = ref<boolean>(false);
+const deviceFeedback = ref<string>("");
 const nowMs = ref<number>(Date.now());
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -116,6 +123,7 @@ async function unlockWithToken(rawToken: string): Promise<void> {
     applyStatus(data);
     sessionStorage.setItem(TOKEN_STORAGE_KEY, clean);
     authenticated.value = true;
+    void refreshDevices();
     connectSockets();
   } catch (err) {
     authError.value = `Failed to reach gateway: ${String(err)}`;
@@ -126,6 +134,9 @@ function applyStatus(data: StatusResponse): void {
   status.value = data;
   if (data.session) {
     vault.value = data.session.vault;
+    if (!selectedSerial.value) {
+      selectedSerial.value = data.session.serial;
+    }
     if (data.session.width > 0 && data.session.height > 0) {
       streamWidth.value = data.session.width;
       streamHeight.value = data.session.height;
@@ -177,11 +188,12 @@ function connectSockets(): void {
 
 function openEventsWs(): void {
   const url = `${wsOrigin()}/ws/events?token=${encodeURIComponent(token.value)}`;
-  eventsWs = new WebSocket(url);
-  eventsWs.onopen = () => {
-    eventsConnected.value = true;
+  const ws = new WebSocket(url);
+  eventsWs = ws;
+  ws.onopen = () => {
+    if (eventsWs === ws) eventsConnected.value = true;
   };
-  eventsWs.onmessage = (ev) => {
+  ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data as string) as ServerWsEvent;
       handleServerEvent(msg);
@@ -189,7 +201,8 @@ function openEventsWs(): void {
       // Ignore malformed frames.
     }
   };
-  eventsWs.onclose = () => {
+  ws.onclose = () => {
+    if (eventsWs !== ws) return;
     eventsConnected.value = false;
     scheduleReconnect();
   };
@@ -197,22 +210,36 @@ function openEventsWs(): void {
 
 function openVideoWs(): void {
   const url = `${wsOrigin()}/ws/video?token=${encodeURIComponent(token.value)}`;
-  videoWs = new WebSocket(url);
-  videoWs.binaryType = "arraybuffer";
-  videoWs.onopen = () => {
-    videoConnected.value = true;
-    decoderError.value = "";
+  const ws = new WebSocket(url);
+  videoWs = ws;
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    if (videoWs === ws) {
+      videoConnected.value = true;
+      decoderError.value = "";
+    }
   };
-  videoWs.onmessage = (ev) => {
-    if (ev.data instanceof ArrayBuffer) {
+  ws.onmessage = (ev) => {
+    if (videoWs === ws && ev.data instanceof ArrayBuffer) {
       player?.handleBinaryFrame(ev.data);
     }
   };
-  videoWs.onclose = () => {
+  ws.onclose = () => {
+    if (videoWs !== ws) return;
     videoConnected.value = false;
     liveFps.value = 0;
     scheduleReconnect();
   };
+}
+
+function reconnectVideoStream(): void {
+  const prev = videoWs;
+  videoWs = null;
+  prev?.close();
+  videoConnected.value = false;
+  liveFps.value = 0;
+  initPlayer();
+  openVideoWs();
 }
 
 function scheduleReconnect(): void {
@@ -240,6 +267,15 @@ function handleServerEvent(ev: ServerWsEvent): void {
   if (ev.type === "init") {
     applyStatus(ev.status);
     uiTree.value = ev.ui_tree;
+  } else if (ev.type === "session_changed") {
+    applyStatus(ev.status);
+    if (ev.status.session?.serial) {
+      selectedSerial.value = ev.status.session.serial;
+    }
+    uiTree.value = null;
+    player?.clearCanvas();
+    reconnectVideoStream();
+    void refreshDevices();
   } else if (ev.type === "vault_changed") {
     vault.value = ev.vault;
     if (ev.vault.blocked) {
@@ -362,6 +398,75 @@ async function sendKey(keycode: number): Promise<void> {
   }
 }
 
+async function refreshDevices(): Promise<void> {
+  try {
+    const resp = await apiFetch("/api/devices");
+    const data = await resp.json();
+    if (!resp.ok) {
+      deviceFeedback.value = data.error ?? "Failed to list ADB devices";
+      return;
+    }
+    devices.value = (data.devices ?? []) as AdbDevice[];
+    const active = (data.active_serial as string | null) ?? status.value?.session?.serial ?? "";
+    if (active && (!selectedSerial.value || !devices.value.some((d) => d.serial === selectedSerial.value))) {
+      selectedSerial.value = active;
+    } else if (!selectedSerial.value && devices.value.length > 0) {
+      selectedSerial.value = devices.value[0].serial;
+    }
+  } catch (err) {
+    deviceFeedback.value = String(err);
+  }
+}
+
+async function switchSelectedDevice(): Promise<void> {
+  const serial = selectedSerial.value.trim();
+  if (!serial) return;
+  switchingDevice.value = true;
+  deviceFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/devices/switch", {
+      method: "POST",
+      body: JSON.stringify({ serial }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      deviceFeedback.value = `${data.code ?? "ERROR"}: ${data.error ?? "switch failed"}`;
+    } else {
+      deviceFeedback.value = `Switched to ${serial}`;
+    }
+  } catch (err) {
+    deviceFeedback.value = String(err);
+  } finally {
+    switchingDevice.value = false;
+  }
+}
+
+async function connectWirelessAdb(): Promise<void> {
+  const address = wirelessInput.value.trim();
+  if (!address) return;
+  connectingWireless.value = true;
+  deviceFeedback.value = "";
+  try {
+    const resp = await apiFetch("/api/devices/connect", {
+      method: "POST",
+      body: JSON.stringify({ address }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      deviceFeedback.value = `${data.code ?? "ERROR"}: ${data.error ?? "connect failed"}`;
+    } else {
+      devices.value = (data.devices ?? []) as AdbDevice[];
+      selectedSerial.value = address;
+      wirelessInput.value = "";
+      deviceFeedback.value = data.message ?? `Connected ${address}`;
+    }
+  } catch (err) {
+    deviceFeedback.value = String(err);
+  } finally {
+    connectingWireless.value = false;
+  }
+}
+
 async function submitOpenUrl(): Promise<void> {
   actionFeedback.value = "";
   try {
@@ -459,7 +564,7 @@ onBeforeUnmount(() => {
             :class="{ blocked: vault.blocked, pending: !vault.blocked && !!activeApproval }"
           />
           <span>scrcpy-shield</span>
-          <span class="pill">{{ status?.version ?? "0.1.1" }}</span>
+          <span class="pill">{{ status?.version ?? "0.2.0" }}</span>
         </div>
         <div class="pill-row">
           <span class="pill" :class="vault.blocked ? 'danger' : 'safe'">
@@ -577,7 +682,38 @@ onBeforeUnmount(() => {
           <span class="kv-k">ONNX Slot</span>
           <span class="kv-v">{{ status?.scanner_model_id ?? "joey-zhou/shield-onnx-bi" }}</span>
           <span class="kv-k">MCP Gateway</span>
-          <span class="kv-v">POST /mcp &amp; stdio (9 tools)</span>
+          <span class="kv-v">POST /mcp &amp; stdio (10 tools)</span>
+        </div>
+
+        <div class="device-controls">
+          <div class="device-row">
+            <select v-model="selectedSerial" class="device-select" aria-label="Target Android device">
+              <option v-if="devices.length === 0" value="">No ADB devices found</option>
+              <option v-for="dev in devices" :key="dev.serial" :value="dev.serial">
+                {{ dev.serial }}{{ dev.model ? ` · ${dev.model}` : "" }} ({{ dev.state }})
+              </option>
+            </select>
+            <button type="button" title="Refresh ADB devices" @click="refreshDevices">↻</button>
+            <button
+              type="button"
+              class="primary"
+              :disabled="switchingDevice || !selectedSerial || selectedSerial === status?.session?.serial"
+              @click="switchSelectedDevice"
+            >
+              {{ switchingDevice ? "..." : "Switch" }}
+            </button>
+          </div>
+          <form class="url-row" @submit.prevent="connectWirelessAdb">
+            <input
+              v-model="wirelessInput"
+              type="text"
+              placeholder="Wi-Fi ADB host:port (e.g. 192.168.1.25:5555)"
+            />
+            <button type="submit" :disabled="connectingWireless || !wirelessInput.trim()">
+              {{ connectingWireless ? "..." : "Connect" }}
+            </button>
+          </form>
+          <div v-if="deviceFeedback" class="toast">{{ deviceFeedback }}</div>
         </div>
       </div>
 

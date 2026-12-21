@@ -200,7 +200,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "list_devices",
-            "description": "List Android devices detected via ADB along with the active scrcpy-shield session status.",
+            "description": "Discover all USB and wireless ADB Android devices currently visible to the host along with each device's serial, connection state (`device`, `offline`, `unauthorized`), model, and which serial is attached to the active scrcpy-shield session. Call this first when verifying connectivity or before switching devices with `select_device`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -208,8 +208,28 @@ pub fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "select_device",
+            "description": "Switch the active scrcpy-shield video/control session to another online USB or wireless Android device, optionally connecting to a Wi-Fi ADB `host:port` endpoint first. Cleanly tears down the previous ADB tunnel, pushes scrcpy-server v3.1 to the new target, and notifies the live 60fps browser HUD.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Target ADB device serial returned by `list_devices` (e.g. `R58M123456A` for USB or `192.168.1.50:5555` for wireless ADB)."
+                    },
+                    "wireless_address": {
+                        "type": "string",
+                        "minLength": 3,
+                        "description": "Optional Wi-Fi ADB `host:port` endpoint to run `adb connect` against before switching (e.g. `192.168.1.50:5555`). If `serial` is omitted, `wireless_address` is also used as the target serial."
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_ui_tree",
-            "description": "Capture and prune the current Android accessibility tree into compact numbered interactive nodes `[1] Label (x,y,w,h)` (saving ~85% vision tokens) and overlay green boxes on the live browser HUD. Blocked fail-closed when a protected app is active.",
+            "description": "Capture and prune the current Android accessibility hierarchy into compact sequential numbered nodes `[1] Label (x,y,w,h)` scaled to scrcpy video coordinates (reducing vision token usage by ~68%-85%), overlay green numbered boxes on the live 60fps HUD, and redact any detected on-screen prompt injections. Fails closed with `PROTECTED_APP_ACTIVE` when a protected banking/payment/2FA/settings app or unknown foreground window is active.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -218,29 +238,69 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "screenshot_crop",
-            "description": "Capture an on-demand cropped PNG screenshot by `node_id` or video-space bounding box `(x, y, width, height)` (or downscaled full screen if omitted). Fail-closed: returns a black placeholder card when a protected app is active.",
+            "description": "Capture an on-demand cropped PNG screenshot by `node_id` (from the latest `get_ui_tree`) or explicit video-space bounding box `(x, y, width, height)`, or a downscaled full screen if no region is provided. Fails closed when a protected app is active by returning a dark red-bordered black placeholder PNG without reading device pixels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "node_id": { "type": "integer", "minimum": 1, "description": "Optional UI node ID from latest get_ui_tree" },
-                    "x": { "type": "integer", "description": "Left coordinate in video space" },
-                    "y": { "type": "integer", "description": "Top coordinate in video space" },
-                    "width": { "type": "integer", "minimum": 1, "description": "Crop width in video space" },
-                    "height": { "type": "integer", "minimum": 1, "description": "Crop height in video space" },
-                    "padding": { "type": "integer", "minimum": 0, "default": 16, "description": "Optional padding in video pixels around crop region" },
-                    "max_dim": { "type": "integer", "minimum": 64, "maximum": 1280, "default": 640, "description": "Maximum output dimension in pixels" }
+                    "node_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional sequential UI node ID from the most recent `get_ui_tree` call to crop tightly around that widget."
+                    },
+                    "x": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Left edge X coordinate of the crop box in scrcpy video pixels (must be paired with `y`, `width`, and `height`)."
+                    },
+                    "y": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Top edge Y coordinate of the crop box in scrcpy video pixels (must be paired with `x`, `width`, and `height`)."
+                    },
+                    "width": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Width of the crop box in scrcpy video pixels."
+                    },
+                    "height": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Height of the crop box in scrcpy video pixels."
+                    },
+                    "padding": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 200,
+                        "default": 16,
+                        "description": "Extra margin in video pixels added around each side of the cropped region for visual context."
+                    },
+                    "max_dim": {
+                        "type": "integer",
+                        "minimum": 64,
+                        "maximum": 1280,
+                        "default": 640,
+                        "description": "Maximum pixel dimension (longest side) of the returned PNG; larger crops are downscaled proportionally."
+                    }
                 },
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "tap_node",
-            "description": "Tap a numbered UI element from the latest `get_ui_tree` by `node_id`. High-risk targets (Pay/Send/Delete/Install/Grant or custom regex policies) suspend for live red-crosshair browser approval (Space Allow / Esc Deny / 30s timeout DENY).",
+            "description": "Tap the center of a numbered UI element from the latest `get_ui_tree` call by `node_id` via the scrcpy binary touch channel. Enforces live Protected App Vault checks before and after approval; targets matching sensitive keywords (Pay/Send/Delete/Install/Grant) or custom `--approve-pattern` regexes suspend for interactive red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "node_id": { "type": "integer", "minimum": 1, "description": "Sequential node ID from get_ui_tree" },
-                    "force_approval": { "type": "boolean", "default": false, "description": "Force human red-crosshair approval even on safe labels" }
+                    "node_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-based sequential node ID from the most recent `get_ui_tree` response."
+                    },
+                    "force_approval": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, always pause for human red-crosshair approval on the browser HUD even if the node label appears benign."
+                    }
                 },
                 "required": ["node_id"],
                 "additionalProperties": false
@@ -248,13 +308,25 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "tap_xy",
-            "description": "Tap raw `(x, y)` coordinates in scrcpy video space. Always triggers the live red-crosshair approval gate before touching the device.",
+            "description": "Tap explicit `(x, y)` coordinates in scrcpy video space when an element is not represented in `get_ui_tree` (e.g. canvas or game UI). Because untargeted coordinate taps bypass semantic label verification, every `tap_xy` call suspends for live red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY) and is hard-blocked inside protected apps.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "x": { "type": "integer", "description": "X coordinate in video space" },
-                    "y": { "type": "integer", "description": "Y coordinate in video space" },
-                    "label": { "type": "string", "description": "Human-readable description displayed on the browser red-crosshair banner" }
+                    "x": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Horizontal tap coordinate in scrcpy video pixels (0 is left edge; see video dimensions returned by `get_ui_tree`)."
+                    },
+                    "y": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Vertical tap coordinate in scrcpy video pixels (0 is top edge; see video dimensions returned by `get_ui_tree`)."
+                    },
+                    "label": {
+                        "type": "string",
+                        "maxLength": 120,
+                        "description": "Short human-readable explanation of what this tap intends to click, displayed on the browser HUD red-crosshair approval banner."
+                    }
                 },
                 "required": ["x", "y"],
                 "additionalProperties": false
@@ -262,15 +334,37 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "swipe",
-            "description": "Swipe smoothly from `(x1, y1)` to `(x2, y2)` in video coordinate space.",
+            "description": "Perform a smooth linear-interpolated touch swipe gesture from `(x1, y1)` to `(x2, y2)` in scrcpy video coordinate space (for scrolling lists, dismissing sheets, or paging carousels). Blocked fail-closed whenever a protected app is in the foreground.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "x1": { "type": "integer" },
-                    "y1": { "type": "integer" },
-                    "x2": { "type": "integer" },
-                    "y2": { "type": "integer" },
-                    "duration_ms": { "type": "integer", "minimum": 40, "maximum": 3000, "default": 280 }
+                    "x1": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Gesture start X coordinate in scrcpy video pixels (e.g. `360` for horizontal center of a 720px-wide stream)."
+                    },
+                    "y1": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Gesture start Y coordinate in scrcpy video pixels (e.g. `1000` near lower screen to scroll downward)."
+                    },
+                    "x2": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Gesture end X coordinate in scrcpy video pixels."
+                    },
+                    "y2": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Gesture end Y coordinate in scrcpy video pixels (e.g. `300` near upper screen to scroll downward)."
+                    },
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 40,
+                        "maximum": 3000,
+                        "default": 280,
+                        "description": "Total swipe duration in milliseconds; shorter values produce faster flings and longer values produce controlled drags."
+                    }
                 },
                 "required": ["x1", "y1", "x2", "y2"],
                 "additionalProperties": false
@@ -278,11 +372,16 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "type_text",
-            "description": "Inject UTF-8 text (up to 300 bytes) into the currently focused Android input field via scrcpy binary control channel.",
+            "description": "Inject UTF-8 text into the currently focused Android input field over the scrcpy binary control channel (tap the target EditText node first so it holds keyboard focus). Blocked fail-closed when a protected app is active.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "minLength": 1, "maxLength": 300 }
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "description": "UTF-8 string to type into the focused Android text field (maximum 300 bytes per scrcpy protocol limit)."
+                    }
                 },
                 "required": ["text"],
                 "additionalProperties": false
@@ -290,11 +389,13 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "press_key",
-            "description": "Press an Android hardware/navigation key by name (`home`, `back`, `enter`, `delete`, `recents`, `volume_up`, `volume_down`, `power`) or numeric Android KeyEvent keycode.",
+            "description": "Send a single Android hardware or navigation key press (DOWN + UP) via the scrcpy binary control channel. Supports common key names (`home`, `back`, `enter`, `delete`, `backspace`, `tab`, `space`, `escape`, `recents`, `search`, `menu`, `volume_up`, `volume_down`, `power`) or any raw Android `KeyEvent.KEYCODE_*` integer. Blocked fail-closed when a protected app is active.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "description": "Key name string or integer Android keycode" }
+                    "key": {
+                        "description": "Friendly Android key name (`home`, `back`, `enter`, `delete`, `recents`, `volume_up`, `volume_down`, `power`) or numeric `KeyEvent.KEYCODE_*` integer (e.g. `4` for BACK, `3` for HOME, `66` for ENTER)."
+                    }
                 },
                 "required": ["key"],
                 "additionalProperties": false
@@ -302,11 +403,16 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "open_url",
-            "description": "Open a web URL on Android via VIEW intent. Strictly allows `http://` and `https://` only; blocks `tel:`, `sms:`, `file:`, `content:`, `intent:`, USSD, and shell metacharacters.",
+            "description": "Launch a web URL on the Android device via an `android.intent.action.VIEW` intent. Strictly enforces an `http://` and `https://` allowlist—hard-rejecting `tel:`, `sms:`, `file:`, `content:`, `intent:`, USSD codes, and shell metacharacters—and is blocked fail-closed inside protected apps.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "http:// or https:// URL" }
+                    "url": {
+                        "type": "string",
+                        "minLength": 8,
+                        "maxLength": 2048,
+                        "description": "Absolute `http://` or `https://` URL to open on the Android device (non-HTTP schemes and whitespace/shell characters are rejected)."
+                    }
                 },
                 "required": ["url"],
                 "additionalProperties": false
@@ -319,7 +425,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
     match name {
         "list_devices" => match state.action_list_devices().await {
             Ok(devices) => {
-                let active_serial = state.session.as_ref().map(|s| s.serial().to_string());
+                let active_serial = state.active_session().await.map(|s| s.serial().to_string());
                 let payload = json!({
                     "active_serial": active_serial,
                     "devices": devices,
@@ -328,9 +434,49 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             }
             Err(err) => tool_error(err.code, &err.message),
         },
+        "select_device" => {
+            let wireless = args
+                .get("wireless_address")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut connect_note = String::new();
+            if let Some(addr) = wireless {
+                match state.action_connect_wireless("mcp", addr).await {
+                    Ok((msg, _)) => {
+                        connect_note = format!(" ({msg})");
+                    }
+                    Err(err) => return tool_error(err.code, &err.message),
+                }
+            }
+
+            let target_serial = args
+                .get("serial")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(wireless);
+            let Some(serial) = target_serial else {
+                return tool_error(
+                    "INVALID_PARAMS",
+                    "provide `serial` or `wireless_address` (e.g. `192.168.1.50:5555`)",
+                );
+            };
+
+            match state.action_switch_device("mcp", serial).await {
+                Ok(status) => tool_text_ok(format!(
+                    "Switched active device to {} ({}x{} {}){connect_note}",
+                    status.serial,
+                    status.width,
+                    status.height,
+                    status.codec.as_deref().unwrap_or("h264")
+                )),
+                Err(err) => tool_error(err.code, &err.message),
+            }
+        }
         "get_ui_tree" => match state.action_get_ui_tree("mcp").await {
             Ok(tree) => {
-                let (w, h) = match &state.session {
+                let (w, h) = match state.active_session().await {
                     Some(s) => s.video_dimensions().await,
                     None => (0, 0),
                 };
@@ -606,11 +752,13 @@ mod tests {
     use crate::policy::auth::BearerToken;
     use crate::policy::vault::ProtectedAppVault;
     use crate::scanner::ScreenInjectionScanner;
+    use crate::scrcpy::session::StreamConfig;
     use crate::server::actions::parse_android_key;
     use crate::server::AppState;
 
     fn test_state() -> AppState {
         let (ui_tree_events, _) = broadcast::channel(8);
+        let (session_events, _) = broadcast::channel(8);
         AppState {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7788),
             token: BearerToken::generate().expect("token"),
@@ -618,14 +766,23 @@ mod tests {
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            session: None,
+            stream_config: StreamConfig {
+                codec: "h264".to_string(),
+                max_fps: 60,
+                max_size: 1280,
+                bit_rate: 4_000_000,
+            },
+            scrcpy_server_override: None,
+            auto_download_server: false,
+            session: Arc::new(RwLock::new(None)),
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,
+            session_events,
         }
     }
 
     #[tokio::test]
-    async fn mcp_protocol_exposes_nine_tools_and_blocks_dangerous_uris() {
+    async fn mcp_protocol_exposes_ten_tools_and_blocks_dangerous_uris() {
         let state = test_state();
 
         let init = handle_jsonrpc_request(
@@ -675,6 +832,7 @@ mod tests {
             names,
             vec![
                 "list_devices",
+                "select_device",
                 "get_ui_tree",
                 "screenshot_crop",
                 "tap_node",

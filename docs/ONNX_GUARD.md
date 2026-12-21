@@ -12,16 +12,21 @@ Enabled by default on every `get_ui_tree` call:
 
 ## Layer 2: Optional Loopback Local ONNX Sidecar (`joey-zhou/shield-onnx-bi`)
 
-For deep semantic detection of subtle natural-language screen injections, connect a local pure-CPU ONNX sidecar serving Apache-2.0 [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi) (`<15ms` CPU latency):
+For deep semantic detection of subtle natural-language screen injections, launch the included loopback-only pure-CPU sidecar ([`examples/shield_sidecar.py`](../examples/shield_sidecar.py)) serving Apache-2.0 [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi) (`<15ms` CPU latency):
 
 ```bash
+# Terminal 1: start local CPU ONNX sidecar (strictly bound to 127.0.0.1)
+pip install onnxruntime tokenizers numpy
+python examples/shield_sidecar.py --model-dir ./models/shield-onnx-bi --port 18090
+
+# Terminal 2: connect scrcpy-shield (or persist under [onnx] in ~/.scrcpy-shield/policy.toml)
 scrcpy-shield serve --onnx-guard --onnx-endpoint http://127.0.0.1:18090/scan --onnx-threshold 0.85
 ```
 
-Or with the stdio MCP server:
+Or test offline without a phone using the built-in poisoned SMS demo:
 
 ```bash
-scrcpy-shield mcp --onnx-guard
+scrcpy-shield demo-scan --onnx-endpoint http://127.0.0.1:18090/scan
 ```
 
 ### Security Invariants

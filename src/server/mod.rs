@@ -23,7 +23,7 @@ use crate::policy::auth::BearerToken;
 use crate::policy::vault::{ProtectedAppVault, VaultState};
 use crate::scanner::PromptInjectionScanner;
 use crate::scrcpy::protocol::encode_ws_vault_blank_frame;
-use crate::scrcpy::session::{ScrcpySession, SessionStatus};
+use crate::scrcpy::session::{ScrcpySession, SessionStatus, StreamConfig};
 use crate::server::actions::TapParams;
 
 #[derive(RustEmbed)]
@@ -38,9 +38,13 @@ pub struct AppState {
     pub approval_gate: ApprovalGate,
     pub audit: AuditLog,
     pub scanner: Arc<dyn PromptInjectionScanner>,
-    pub session: Option<Arc<ScrcpySession>>,
+    pub stream_config: StreamConfig,
+    pub scrcpy_server_override: Option<String>,
+    pub auto_download_server: bool,
+    pub session: Arc<RwLock<Option<Arc<ScrcpySession>>>>,
     pub latest_ui_tree: Arc<RwLock<Option<PrunedUiTree>>>,
     pub ui_tree_events: broadcast::Sender<Option<PrunedUiTree>>,
+    pub session_events: broadcast::Sender<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +99,16 @@ struct OpenUrlRequest {
 }
 
 #[derive(Deserialize)]
+struct SwitchDeviceRequest {
+    serial: String,
+}
+
+#[derive(Deserialize)]
+struct ConnectWirelessRequest {
+    address: String,
+}
+
+#[derive(Deserialize)]
 struct ResolveApprovalRequest {
     decision: ApprovalDecision,
 }
@@ -115,6 +129,9 @@ enum ServerWsEvent {
         status: Box<StatusResponse>,
         ui_tree: Option<PrunedUiTree>,
     },
+    SessionChanged {
+        status: Box<StatusResponse>,
+    },
     VaultChanged {
         vault: VaultState,
     },
@@ -133,6 +150,9 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/mcp", post(handle_mcp_http))
         .route("/api/status", get(handle_status))
+        .route("/api/devices", get(handle_list_devices))
+        .route("/api/devices/switch", post(handle_switch_device))
+        .route("/api/devices/connect", post(handle_connect_wireless))
         .route("/api/ui-tree", get(handle_ui_tree))
         .route("/api/actions/tap", post(handle_tap))
         .route("/api/actions/swipe", post(handle_swipe))
@@ -190,7 +210,7 @@ fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Res
 }
 
 async fn build_status_response(state: &AppState) -> StatusResponse {
-    let session_status = match &state.session {
+    let session_status = match state.active_session().await {
         Some(s) => Some(s.status().await),
         None => None,
     };
@@ -225,6 +245,59 @@ async fn handle_status(State(state): State<AppState>, headers: HeaderMap) -> Res
         return resp;
     }
     Json(build_status_response(&state).await).into_response()
+}
+
+async fn handle_list_devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_http_auth(&state, &headers) {
+        return resp;
+    }
+    let active_serial = state.active_session().await.map(|s| s.serial().to_string());
+    match state.action_list_devices().await {
+        Ok(devices) => Json(serde_json::json!({
+            "ok": true,
+            "active_serial": active_serial,
+            "devices": devices,
+        }))
+        .into_response(),
+        Err(err) => err.into_http_response(),
+    }
+}
+
+async fn handle_switch_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SwitchDeviceRequest>,
+) -> Response {
+    if let Err(resp) = check_http_auth(&state, &headers) {
+        return resp;
+    }
+    match state.action_switch_device("hud", &req.serial).await {
+        Ok(status) => Json(serde_json::json!({
+            "ok": true,
+            "session": status,
+        }))
+        .into_response(),
+        Err(err) => err.into_http_response(),
+    }
+}
+
+async fn handle_connect_wireless(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ConnectWirelessRequest>,
+) -> Response {
+    if let Err(resp) = check_http_auth(&state, &headers) {
+        return resp;
+    }
+    match state.action_connect_wireless("hud", &req.address).await {
+        Ok((message, devices)) => Json(serde_json::json!({
+            "ok": true,
+            "message": message,
+            "devices": devices,
+        }))
+        .into_response(),
+        Err(err) => err.into_http_response(),
+    }
 }
 
 async fn handle_ui_tree(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -377,7 +450,7 @@ async fn handle_ws_video(
 }
 
 async fn serve_video_socket(mut socket: WebSocket, state: AppState) {
-    let Some(session) = state.session.clone() else {
+    let Some(session) = state.active_session().await else {
         let _ = socket.close().await;
         return;
     };
@@ -416,6 +489,7 @@ async fn serve_video_socket(mut socket: WebSocket, state: AppState) {
     }
 
     let mut rx = session.subscribe_video();
+    let mut session_rx = state.session_events.subscribe();
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     loop {
@@ -430,6 +504,11 @@ async fn serve_video_socket(mut socket: WebSocket, state: AppState) {
                     }
                     _ => {}
                 }
+            }
+            _ = session_rx.recv() => {
+                // Close cleanly on device switch so the HUD reconnects and re-initializes WebCodecs.
+                let _ = ws_tx.send(Message::Close(None)).await;
+                break;
             }
             frame = rx.recv() => {
                 match frame {
@@ -492,7 +571,8 @@ async fn serve_events_socket(socket: WebSocket, state: AppState) {
     let mut approval_rx = state.approval_gate.subscribe();
     let mut audit_rx = state.audit.subscribe();
     let mut ui_tree_rx = state.ui_tree_events.subscribe();
-    let mut vault_rx = state.session.as_ref().map(|s| s.subscribe_vault());
+    let mut session_rx = state.session_events.subscribe();
+    let mut vault_rx = state.active_session().await.map(|s| s.subscribe_vault());
 
     loop {
         tokio::select! {
@@ -529,6 +609,23 @@ async fn serve_events_socket(socket: WebSocket, state: AppState) {
             tree = ui_tree_rx.recv() => {
                 if let Ok(ui_tree) = tree {
                     if send_event_json(&mut ws_tx, &ServerWsEvent::UiTreeUpdated { ui_tree }).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            switched = session_rx.recv() => {
+                if switched.is_ok() {
+                    vault_rx = state.active_session().await.map(|s| s.subscribe_vault());
+                    let next_status = build_status_response(&state).await;
+                    if send_event_json(
+                        &mut ws_tx,
+                        &ServerWsEvent::SessionChanged {
+                            status: Box::new(next_status),
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
                         break;
                     }
                 }
@@ -644,11 +741,13 @@ mod tests {
     use crate::policy::auth::BearerToken;
     use crate::policy::vault::ProtectedAppVault;
     use crate::scanner::ScreenInjectionScanner;
+    use crate::scrcpy::session::StreamConfig;
 
     fn test_state() -> (AppState, String) {
         let token = BearerToken::generate().expect("token");
         let raw = token.as_str().to_string();
         let (ui_tree_events, _) = broadcast::channel(8);
+        let (session_events, _) = broadcast::channel(8);
         let state = AppState {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7788),
             token,
@@ -656,9 +755,18 @@ mod tests {
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            session: None,
+            stream_config: StreamConfig {
+                codec: "h264".to_string(),
+                max_fps: 60,
+                max_size: 1280,
+                bit_rate: 4_000_000,
+            },
+            scrcpy_server_override: None,
+            auto_download_server: false,
+            session: Arc::new(RwLock::new(None)),
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,
+            session_events,
         };
         (state, raw)
     }
@@ -669,7 +777,7 @@ mod tests {
         let app = build_router(state);
 
         // Missing Bearer token -> 401 on REST and /mcp
-        for uri in ["/api/status", "/mcp"] {
+        for uri in ["/api/status", "/api/devices", "/mcp"] {
             let method = if uri == "/mcp" {
                 Method::POST
             } else {

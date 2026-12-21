@@ -13,26 +13,25 @@ env:
 
 jobs:
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
             archive: tar.gz
             bin: scrcpy-shield
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - name: macos-arm64-and-x86_64
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
             archive: tar.gz
             bin: scrcpy-shield
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-            bin: scrcpy-shield
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
             archive: zip
             bin: scrcpy-shield.exe
     steps:
@@ -51,57 +50,61 @@ jobs:
           npm run build
 
       - name: Install musl tools on Linux
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Verify <8MB binary size gate and package (Unix)
+      - name: Build release binaries, verify <8MB gate, and package (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          BIN_PATH="target/${{ matrix.target }}/release/${{ matrix.bin }}"
-          SIZE=$(wc -c < "$BIN_PATH")
-          echo "Binary size (${{ matrix.target }}): ${SIZE} bytes"
-          if [ "$SIZE" -ge 8388608 ]; then
-            echo "::error::Binary size ${SIZE} exceeds 8MB limit"
-            exit 1
-          fi
+          set -euo pipefail
           mkdir -p dist
-          tar -C "target/${{ matrix.target }}/release" -czf "dist/scrcpy-shield-${{ matrix.target }}.tar.gz" "${{ matrix.bin }}"
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "scrcpy-shield-${{ matrix.target }}.tar.gz" > "scrcpy-shield-${{ matrix.target }}.tar.gz.sha256")
-          else
-            (cd dist && shasum -a 256 "scrcpy-shield-${{ matrix.target }}.tar.gz" > "scrcpy-shield-${{ matrix.target }}.tar.gz.sha256")
-          fi
+          for TARGET in ${{ matrix.targets }}; do
+            cargo build --release --target "$TARGET"
+            BIN_PATH="target/${TARGET}/release/${{ matrix.bin }}"
+            SIZE=$(wc -c < "$BIN_PATH")
+            echo "Binary size (${TARGET}): ${SIZE} bytes"
+            if [ "$SIZE" -ge 8388608 ]; then
+              echo "::error::Binary size ${SIZE} exceeds 8MB limit"
+              exit 1
+            fi
+            tar -C "target/${TARGET}/release" -czf "dist/scrcpy-shield-${TARGET}.tar.gz" "${{ matrix.bin }}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              (cd dist && sha256sum "scrcpy-shield-${TARGET}.tar.gz" > "scrcpy-shield-${TARGET}.tar.gz.sha256")
+            else
+              (cd dist && shasum -a 256 "scrcpy-shield-${TARGET}.tar.gz" > "scrcpy-shield-${TARGET}.tar.gz.sha256")
+            fi
+          done
 
-      - name: Verify <8MB binary size gate and package (Windows)
+      - name: Build release binary, verify <8MB gate, and package (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $binPath = "target\${{ matrix.target }}\release\${{ matrix.bin }}"
+          $target = "${{ matrix.targets }}"
+          cargo build --release --target $target
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binPath = "target\$target\release\${{ matrix.bin }}"
           $size = (Get-Item $binPath).Length
-          Write-Output "Binary size (${{ matrix.target }}): $size bytes"
+          Write-Output "Binary size ($target): $size bytes"
           if ($size -ge 8388608) {
             Write-Error "Binary size $size exceeds 8MB limit"
             exit 1
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $zipPath = "dist\scrcpy-shield-${{ matrix.target }}.zip"
+          $zipPath = "dist\scrcpy-shield-$target.zip"
           Compress-Archive -Path $binPath -DestinationPath $zipPath -Force
           $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
-          "$hash  scrcpy-shield-${{ matrix.target }}.zip`n" | Set-Content -NoNewline -Encoding Ascii "$zipPath.sha256"
+          "$hash  scrcpy-shield-$target.zip`n" | Set-Content -NoNewline -Encoding Ascii "$zipPath.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: scrcpy-shield-${{ matrix.target }}
+          name: scrcpy-shield-${{ matrix.name }}
           path: dist/*
 
   publish:
@@ -126,3 +129,59 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+
+  publish-mcp-registry:
+    name: Publish OCI & Official MCP Registry
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute release image version
+        id: meta
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push OCI container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/joey-zhou/scrcpy-shield:${{ steps.meta.outputs.version }}
+            ghcr.io/joey-zhou/scrcpy-shield:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install mcp-publisher
+        run: |
+          set -euo pipefail
+          curl -fsSL --connect-timeout 15 --max-time 60 \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz" \
+            -o mcp-publisher.tar.gz
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          chmod +x ./mcp-publisher
+          ./mcp-publisher --version
+
+      - name: Validate and publish to Official MCP Registry
+        run: |
+          set -euo pipefail
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

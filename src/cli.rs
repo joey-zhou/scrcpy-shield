@@ -4,6 +4,7 @@ pub const DEFAULT_MAX_FPS: u32 = 60;
 pub const DEFAULT_MAX_SIZE: u32 = 1280;
 pub const DEFAULT_BIT_RATE: u32 = 4_000_000;
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_ONNX_TIMEOUT_MS: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -12,10 +13,13 @@ pub enum Command {
     Serve(ServeArgs),
     Mcp(McpArgs),
     Doctor(DoctorArgs),
+    InitPolicy(InitPolicyArgs),
+    DemoScan(DemoScanArgs),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeArgs {
+    pub config_path: Option<String>,
     pub bind: String,
     pub allow_lan: bool,
     pub serial: Option<String>,
@@ -30,6 +34,7 @@ pub struct ServeArgs {
     pub onnx_guard: bool,
     pub onnx_endpoint: Option<String>,
     pub onnx_threshold: Option<String>,
+    pub onnx_timeout_ms: u64,
     pub token: Option<String>,
     pub auto_download_server: bool,
 }
@@ -37,6 +42,7 @@ pub struct ServeArgs {
 impl Default for ServeArgs {
     fn default() -> Self {
         Self {
+            config_path: None,
             bind: DEFAULT_BIND.to_string(),
             allow_lan: false,
             serial: None,
@@ -51,6 +57,7 @@ impl Default for ServeArgs {
             onnx_guard: false,
             onnx_endpoint: None,
             onnx_threshold: None,
+            onnx_timeout_ms: DEFAULT_ONNX_TIMEOUT_MS,
             token: None,
             auto_download_server: true,
         }
@@ -76,7 +83,20 @@ impl Default for McpArgs {
 pub struct DoctorArgs {
     pub serial: Option<String>,
     pub scrcpy_server: Option<String>,
+    pub config_path: Option<String>,
     pub download: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InitPolicyArgs {
+    pub path: Option<String>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DemoScanArgs {
+    pub xml_path: Option<String>,
+    pub onnx_endpoint: Option<String>,
 }
 
 pub fn parse_args<I, S>(iter: I) -> Result<Command, String>
@@ -95,6 +115,8 @@ where
         "serve" => parse_serve(&args[1..]).map(Command::Serve),
         "mcp" => parse_mcp(&args[1..]).map(Command::Mcp),
         "doctor" => parse_doctor(&args[1..]).map(Command::Doctor),
+        "init-policy" => parse_init_policy(&args[1..]).map(Command::InitPolicy),
+        "demo-scan" => parse_demo_scan(&args[1..]).map(Command::DemoScan),
         other => Err(format!(
             "unknown command '{other}'. Run `scrcpy-shield --help` for usage."
         )),
@@ -121,6 +143,9 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => return Err("HELP".to_string()),
+            "--config" | "-c" => {
+                cfg.config_path = Some(next_value(args, &mut i, "--config")?);
+            }
             "--bind" => {
                 cfg.bind = next_value(args, &mut i, "--bind")?;
             }
@@ -217,11 +242,56 @@ fn parse_doctor(args: &[String]) -> Result<DoctorArgs, String> {
             "--scrcpy-server" => {
                 cfg.scrcpy_server = Some(next_value(args, &mut i, "--scrcpy-server")?);
             }
+            "--config" | "-c" => {
+                cfg.config_path = Some(next_value(args, &mut i, "--config")?);
+            }
             "--download" => {
                 cfg.download = true;
             }
             unknown => {
                 return Err(format!("unknown flag '{unknown}' for `doctor`"));
+            }
+        }
+        i += 1;
+    }
+    Ok(cfg)
+}
+
+fn parse_init_policy(args: &[String]) -> Result<InitPolicyArgs, String> {
+    let mut cfg = InitPolicyArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Err("HELP".to_string()),
+            "--path" | "-o" => {
+                cfg.path = Some(next_value(args, &mut i, "--path")?);
+            }
+            "--force" => {
+                cfg.force = true;
+            }
+            unknown => {
+                return Err(format!("unknown flag '{unknown}' for `init-policy`"));
+            }
+        }
+        i += 1;
+    }
+    Ok(cfg)
+}
+
+fn parse_demo_scan(args: &[String]) -> Result<DemoScanArgs, String> {
+    let mut cfg = DemoScanArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => return Err("HELP".to_string()),
+            "--xml" => {
+                cfg.xml_path = Some(next_value(args, &mut i, "--xml")?);
+            }
+            "--onnx-endpoint" => {
+                cfg.onnx_endpoint = Some(next_value(args, &mut i, "--onnx-endpoint")?);
+            }
+            unknown => {
+                return Err(format!("unknown flag '{unknown}' for `demo-scan`"));
             }
         }
         i += 1;
@@ -245,17 +315,26 @@ pub fn print_help() {
     println!();
     println!("COMMANDS:");
     println!(
-        "  serve       Start loopback-only HTTP MCP (/mcp) & 60fps browser HUD ({DEFAULT_BIND})"
+        "  serve        Start loopback-only HTTP MCP (/mcp) & 60fps browser HUD ({DEFAULT_BIND})"
     );
-    println!("  mcp         Run stdio MCP server for Claude Code / Cursor / OpenCode (with companion HUD)");
-    println!("  doctor      Check local ADB, connected Android devices, and scrcpy-server");
-    println!("  --help      Print help information");
-    println!("  --version   Print version information");
+    println!("  mcp          Run stdio MCP server for Claude Code / Cursor / OpenCode (with companion HUD)");
+    println!(
+        "  doctor       Check local ADB, connected Android devices, policy.toml, and scrcpy-server"
+    );
+    println!("  init-policy  Write a starter ~/.scrcpy-shield/policy.toml configuration file");
+    println!(
+        "  demo-scan    Run a harmless offline on-screen prompt-injection + approval-gate demo"
+    );
+    println!("  --help       Print help information");
+    println!("  --version    Print version information");
     println!();
     println!("SERVE / MCP OPTIONS:");
+    println!("  -c, --config <PATH>        Path to policy.toml (defaults to ~/.scrcpy-shield/policy.toml if present)");
     println!("  --bind <ADDR>              Listen address (default: {DEFAULT_BIND}; loopback required unless --allow-lan)");
     println!("  --allow-lan                Explicitly allow non-loopback bind (Bearer Token remains mandatory)");
-    println!("  -s, --serial <SERIAL>      Target Android device serial");
+    println!(
+        "  -s, --serial <SERIAL>      Target Android device serial (USB or host:port wireless ADB)"
+    );
     println!("  --scrcpy-server <PATH>     Path to upstream scrcpy-server-v3.1 jar");
     println!("  --codec <h264|h265>        Video codec passthrough (default: h264)");
     println!("  --max-fps <1..120>         Maximum stream frame rate (default: {DEFAULT_MAX_FPS})");
@@ -273,8 +352,7 @@ pub fn print_help() {
     println!("  --no-download              Do not auto-download pinned upstream scrcpy-server if missing");
     println!("  --no-hud                   (`mcp` only) Disable companion browser HUD listener");
     println!();
-    println!("DOCTOR OPTIONS:");
-    println!("  -s, --serial <SERIAL>      Target Android device serial");
-    println!("  --scrcpy-server <PATH>     Path to upstream scrcpy-server-v3.1 jar");
-    println!("  --download                 Download and SHA-256 verify scrcpy-server-v3.1 into local cache");
+    println!("DEMO-SCAN OPTIONS:");
+    println!("  --xml <PATH>               Optional Android uiautomator XML file (defaults to built-in harmless attack sample)");
+    println!("  --onnx-endpoint <URL>      Optional loopback ONNX sidecar URL to include semantic scoring");
 }

@@ -1,3 +1,11 @@
+export interface AdbDevice {
+  serial: string;
+  state: string;
+  model: string | null;
+  product: string | null;
+  device: string | null;
+}
+
 export interface TargetBounds {
   x: number;
   y: number;
@@ -100,6 +108,7 @@ export type ApprovalEvent =
 
 export type ServerWsEvent =
   | { type: "init"; status: StatusResponse; ui_tree: PrunedUiTree | null }
+  | { type: "session_changed"; status: StatusResponse }
   | { type: "vault_changed"; vault: VaultState }
   | { type: "approval"; event: ApprovalEvent }
   | { type: "audit"; entry: AuditEntry }

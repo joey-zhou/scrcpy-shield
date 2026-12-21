@@ -197,6 +197,21 @@ impl AdbClient {
         parse_foreground_app(&act_out)
     }
 
+    pub async fn connect_wireless(&self, address: &str) -> Result<String, String> {
+        let validated = validate_wireless_adb_address(address)?;
+        let out = self
+            .run_output(&["connect", &validated], Duration::from_secs(10))
+            .await?;
+        let trimmed = out.trim().to_string();
+        if trimmed.to_ascii_lowercase().contains("unable to connect")
+            || trimmed.to_ascii_lowercase().contains("cannot connect")
+            || trimmed.to_ascii_lowercase().contains("failed to connect")
+        {
+            return Err(trimmed);
+        }
+        Ok(trimmed)
+    }
+
     pub async fn open_url(&self, serial: &str, validated_url: &str) -> Result<String, String> {
         self.run_output(
             &[
@@ -477,6 +492,37 @@ fn extract_component_from_line(line: &str) -> Option<ForegroundApp> {
         }
     }
     None
+}
+
+/// Validates a wireless ADB `host:port` endpoint, rejecting whitespace and shell metacharacters.
+pub fn validate_wireless_adb_address(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return Err("wireless ADB address must be a non-empty host:port".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '`' | '$' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\' | '/'
+            )
+    }) {
+        return Err("wireless ADB address contains forbidden characters".to_string());
+    }
+    let Some((host, port_str)) = trimmed.rsplit_once(':') else {
+        return Err(
+            "wireless ADB address must include an explicit :port (e.g. 192.168.1.50:5555)"
+                .to_string(),
+        );
+    };
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| format!("invalid wireless ADB port '{port_str}'"))?;
+    if host.is_empty() || port == 0 {
+        return Err("wireless ADB host and port must be non-empty".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
 fn is_valid_android_package(pkg: &str) -> bool {

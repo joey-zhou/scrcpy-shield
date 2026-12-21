@@ -9,13 +9,14 @@ use crate::adb::client::{AdbClient, AdbDevice};
 use crate::adb::screenshot::{
     crop_and_resize_png, encode_vault_blank_png, CropRegion, CroppedImage,
 };
+use crate::adb::server_jar::resolve_server_jar;
 use crate::adb::ui_tree::{parse_and_prune_ui_tree, PrunedUiTree};
 use crate::policy::approval::{ActionTarget, ApprovalOutcome, RiskVerdict};
 use crate::policy::audit::AuditSeverity;
 use crate::policy::uri::validate_open_url;
 use crate::policy::vault::VaultState;
 use crate::scanner::escalate_onnx_sidecar;
-use crate::scrcpy::session::ScrcpySession;
+use crate::scrcpy::session::{ScrcpySession, SessionStatus};
 use crate::server::AppState;
 
 #[derive(Debug, Clone)]
@@ -76,12 +77,16 @@ pub struct ScreenshotCropParams {
 }
 
 impl AppState {
+    pub async fn active_session(&self) -> Option<Arc<ScrcpySession>> {
+        self.session.read().await.clone()
+    }
+
     pub async fn require_session(&self) -> Result<Arc<ScrcpySession>, ActionError> {
-        self.session.clone().ok_or_else(|| {
+        self.active_session().await.ok_or_else(|| {
             ActionError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "NO_DEVICE_SESSION",
-                "no active Android scrcpy session connected",
+                "no active Android scrcpy session connected (connect a device or call select_device)",
             )
         })
     }
@@ -124,7 +129,7 @@ impl AppState {
     }
 
     pub async fn action_list_devices(&self) -> Result<Vec<AdbDevice>, ActionError> {
-        let adb = match &self.session {
+        let adb = match self.active_session().await {
             Some(s) => s.adb().clone(),
             None => AdbClient::discover().map_err(|e| {
                 ActionError::new(StatusCode::SERVICE_UNAVAILABLE, "ADB_UNAVAILABLE", e)
@@ -133,6 +138,105 @@ impl AppState {
         adb.list_devices()
             .await
             .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "ADB_ERROR", e))
+    }
+
+    pub async fn action_connect_wireless(
+        &self,
+        source: &str,
+        address: &str,
+    ) -> Result<(String, Vec<AdbDevice>), ActionError> {
+        let adb = match self.active_session().await {
+            Some(s) => s.adb().clone(),
+            None => AdbClient::discover().map_err(|e| {
+                ActionError::new(StatusCode::SERVICE_UNAVAILABLE, "ADB_UNAVAILABLE", e)
+            })?,
+        };
+        let msg = adb
+            .connect_wireless(address)
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "WIRELESS_CONNECT_FAILED", e))?;
+        let devices = adb
+            .list_devices()
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "ADB_ERROR", e))?;
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "adb" },
+                format!("[{source}] Wireless ADB connect '{address}': {msg}"),
+            )
+            .await;
+        Ok((msg, devices))
+    }
+
+    pub async fn action_switch_device(
+        &self,
+        source: &str,
+        serial: &str,
+    ) -> Result<SessionStatus, ActionError> {
+        let trimmed = serial.trim();
+        if trimmed.is_empty() {
+            return Err(ActionError::new(
+                StatusCode::BAD_REQUEST,
+                "INVALID_SERIAL",
+                "device serial must not be empty",
+            ));
+        }
+
+        let adb = match self.active_session().await {
+            Some(s) => s.adb().clone(),
+            None => AdbClient::discover().map_err(|e| {
+                ActionError::new(StatusCode::SERVICE_UNAVAILABLE, "ADB_UNAVAILABLE", e)
+            })?,
+        };
+        let device = adb
+            .resolve_device(Some(trimmed))
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "DEVICE_UNAVAILABLE", e))?;
+        let server_jar = resolve_server_jar(
+            self.scrcpy_server_override.as_deref(),
+            self.auto_download_server,
+        )
+        .await
+        .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SERVER_JAR_ERROR", e))?;
+
+        // Shut down the previous session first so its ADB tunnel and server process exit cleanly.
+        let prev = {
+            let mut guard = self.session.write().await;
+            guard.take()
+        };
+        if let Some(old) = prev {
+            old.shutdown().await;
+        }
+        *self.latest_ui_tree.write().await = None;
+        let _ = self.ui_tree_events.send(None);
+
+        let new_session = ScrcpySession::start(
+            adb,
+            device,
+            &server_jar.path,
+            self.stream_config.clone(),
+            self.vault.clone(),
+            self.audit.clone(),
+        )
+        .await
+        .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SESSION_START_FAILED", e))?;
+
+        let status = new_session.status().await;
+        *self.session.write().await = Some(new_session);
+        let _ = self.session_events.send(status.serial.clone());
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                if source == "mcp" { "mcp" } else { "scrcpy" },
+                format!(
+                    "[{source}] Switched active Android device to {} ({}x{})",
+                    status.serial, status.width, status.height
+                ),
+            )
+            .await;
+
+        Ok(status)
     }
 
     pub async fn action_get_ui_tree(&self, source: &str) -> Result<PrunedUiTree, ActionError> {

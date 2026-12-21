@@ -526,6 +526,29 @@ button.warn {
   margin-top: 8px;
 }
 
+.device-controls {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.device-row {
+  display: flex;
+  gap: 6px;
+}
+
+.device-select {
+  flex: 1;
+  min-width: 0;
+  background: #080d18;
+  border: 1px solid #253657;
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
 .tree-list {
   max-height: 220px;
   overflow-y: auto;

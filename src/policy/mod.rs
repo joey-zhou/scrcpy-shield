@@ -1,6 +1,7 @@
 pub mod approval;
 pub mod audit;
 pub mod auth;
+pub mod config;
 pub mod uri;
 pub mod vault;
 
@@ -12,8 +13,10 @@ mod tests {
         ActionTarget, ApprovalDecision, ApprovalGate, ApprovalOutcome, RiskVerdict,
     };
     use super::auth::{validate_bind_addr, BearerToken};
+    use super::config::{merge_policy_into_args, parse_policy_toml, STARTER_POLICY_TOML};
     use super::uri::validate_open_url;
     use super::vault::{ForegroundApp, ProtectedAppVault, VaultBlockReason};
+    use crate::cli::ServeArgs;
 
     #[test]
     fn loopback_bind_and_bearer_auth_invariants() {
@@ -201,5 +204,25 @@ mod tests {
             .expect("resolve allow");
         let allowed = task2.await.expect("join allow task");
         assert!(allowed.is_allowed());
+
+        // Policy TOML starter & merge precedence (CLI overrides file).
+        assert!(parse_policy_toml(STARTER_POLICY_TOML).is_ok());
+        let custom_policy = parse_policy_toml(
+            r#"
+            approval_timeout_secs = 15
+            extra_protected_packages = ["com.corp.vault"]
+            approve_patterns = ["(?i)wire"]
+            [onnx]
+            enabled = true
+            threshold = 0.9
+            "#,
+        )
+        .expect("parse custom policy");
+        let mut cli_args = ServeArgs::default();
+        merge_policy_into_args(&custom_policy, &mut cli_args);
+        assert_eq!(cli_args.approval_timeout_secs, 15);
+        assert!(cli_args.onnx_guard);
+        assert_eq!(cli_args.extra_protected_packages, vec!["com.corp.vault"]);
+        assert_eq!(cli_args.approve_patterns, vec!["(?i)wire"]);
     }
 }

@@ -2,13 +2,13 @@
 
 # scrcpy-shield
 
-**A `<2MB` (`1.5MB` measured), `#![forbid(unsafe_code)]` Rust security firewall, MCP gateway, and zero-install 60fps browser WebCodecs HUD for AI agents controlling real Android devices over `scrcpy`.**
+**A `<2MB` (`1.7MB` measured), `#![forbid(unsafe_code)]` Rust security firewall, MCP gateway, and zero-install 60fps browser WebCodecs HUD for AI agents controlling real Android devices over `scrcpy`.**
 
 [![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-1.5MB%20Single%20File-brightgreen.svg)](#quick-start)
+[![Binary Size](https://img.shields.io/badge/Binary-1.7MB%20Single%20File-brightgreen.svg)](#quick-start)
 [![Security](https://img.shields.io/badge/Default-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#security-firewall)
 [![Twin](https://img.shields.io/badge/PC%20Twin-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
 [![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
@@ -37,7 +37,7 @@ Connecting AI coding and automation agents (**Claude Code, Cursor, OpenCode, Cod
 3. **Slow Polling & Token Burn**: Repeated `adb shell screencap` loops (~500–800ms per frame) lag behind real-time UI state and burn excessive vision tokens.
 4. **Windows & Cross-Platform Friction**: Heavy Node/Python/Electron stacks frequently break on Windows USB ADB setups and offer no live visual HUD showing *where* the agent is about to tap.
 
-`scrcpy-shield` solves all four inside a **single ~`1.5MB` Rust binary (`#![forbid(unsafe_code)]`)** with an **embedded zero-install Vue 3 + WebCodecs 60fps browser HUD**—reusing upstream `scrcpy-server` v3.1 binary streams while enforcing a deterministic, fail-closed security firewall between AI agents and your physical phone.
+`scrcpy-shield` solves all four inside a **single ~`1.7MB` Rust binary (`#![forbid(unsafe_code)]`)** with an **embedded zero-install Vue 3 + WebCodecs 60fps browser HUD**—reusing upstream `scrcpy-server` v3.1 binary streams while enforcing a deterministic, fail-closed security firewall between AI agents and your physical phone.
 
 ### Comparison vs. Raw ADB / Generic Mobile MCP Bridges
 
@@ -49,7 +49,7 @@ Connecting AI coding and automation agents (**Claude Code, Cursor, OpenCode, Cod
 | **On-Screen Prompt Injection** | Unchecked UI text fed to LLM | **Always-on `<1ms` Unicode/override redaction + optional local ONNX sidecar (`joey-zhou/shield-onnx-bi`)** |
 | **Video & Control Latency** | Slow `adb screencap` (~500–800ms) | **Native `scrcpy-server` H.264/H.265 passthrough (60fps WebCodecs, zero custom APK)** |
 | **Vision Token Efficiency** | Full screenshots every turn | **Pruned numbered Accessibility Tree (`-68%` to `-85%` noise) + on-demand `screenshot_crop`** |
-| **Deployment & OS Support** | Node/Python/Electron heavy trees | **Single `~1.5MB` static Rust binary (Windows / macOS / Linux native)** |
+| **Deployment & OS Support** | Node/Python/Electron heavy trees | **Single `~1.7MB` static Rust binary (Windows / macOS / Linux native)** |
 
 ---
 
@@ -61,8 +61,8 @@ flowchart LR
         CC["Claude Code / Cursor / OpenCode"]
     end
 
-    subgraph Shield["scrcpy-shield (~1.5MB Rust Binary, 127.0.0.1 + Bearer)"]
-        MCP["MCP Gateway (stdio & POST /mcp)\n9 Tools: Pruned UI-Tree + Cropped PNG"]
+    subgraph Shield["scrcpy-shield (~1.7MB Rust Binary, 127.0.0.1 + Bearer)"]
+        MCP["MCP Gateway (stdio & POST /mcp)\n10 Tools: Multi-Device + Pruned UI-Tree + Cropped PNG"]
         POL["Fail-Closed Policy Engine\nProtected App Vault + Red-Crosshair Gate + URI Guard"]
         SCAN["On-Screen Injection Guard\nDeterministic (<1ms) + Optional Local ONNX Sidecar"]
         PASS["scrcpy-server v3.1 Passthrough\nH.264/H.265 NALU + Binary Control"]
@@ -119,38 +119,48 @@ cd web && npm ci && npm run build && cd ..
 cargo build --release
 ```
 
-### 2. Verify Device & Fetch Pinned `scrcpy-server` (SHA-256 Verified)
+### 2. Try the 30-Second Offline Prompt-Injection Demo (No Phone Needed)
+
+```bash
+# Built-in poisoned SMS hierarchy sample (<1ms redaction + red-crosshair tagging)
+scrcpy-shield demo-scan
+
+# Generate persistent policy file (~/.scrcpy-shield/policy.toml)
+scrcpy-shield init-policy
+```
+
+### 3. Verify Device & Fetch Pinned `scrcpy-server` (SHA-256 Verified)
 
 ```bash
 scrcpy-shield doctor --download
 ```
 
-### 3. Launch Live 60fps Browser HUD + Authenticated HTTP MCP (`/mcp`)
+### 4. Launch Live 60fps Browser HUD + Authenticated HTTP MCP (`/mcp`)
 
 ```bash
 scrcpy-shield serve
 ```
 
-Open the printed `HUD URL` (`http://127.0.0.1:7788/#token=...`) in Chrome or Edge. The token is stripped from the address bar immediately after authentication.
+Open the printed `HUD URL` (`http://127.0.0.1:7788/#token=...`) in Chrome or Edge. The token is stripped from the address bar immediately after authentication. Use the **Security & Device** card to live-switch between multiple USB/Wi-Fi ADB devices or connect a new wireless ADB endpoint (`host:port`).
 
-### 4. Connect Claude Code / Cursor / OpenCode via MCP
+### 5. Connect Claude Code / Cursor / OpenCode via MCP
 
 **Option A · `stdio` MCP (launches companion 60fps browser HUD automatically)**
+
+Once you save your preferred rules in `~/.scrcpy-shield/policy.toml` (`scrcpy-shield init-policy`), your MCP client config stays minimal:
 
 ```json
 {
   "mcpServers": {
     "android-shield": {
       "command": "scrcpy-shield",
-      "args": [
-        "mcp",
-        "--approve-pattern",
-        "(?i)transfer|confirm|支付|发送|删除"
-      ]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+(CLI flags such as `--approve-pattern`, `--protect`, `--onnx-guard`, or `--config <path>` always override `policy.toml`.)
 
 **Option B · Loopback HTTP MCP (`POST http://127.0.0.1:7788/mcp`)**
 
@@ -158,16 +168,17 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 
 ---
 
-## MCP Tool Reference (9 Tools)
+## MCP Tool Reference (10 Tools)
 
 | Tool | Purpose | Security Enforcement |
 |---|---|---|
 | `list_devices` | List ADB Android devices & active session | Loopback + Bearer auth |
+| `select_device` | Switch active `scrcpy` session to another USB/Wi-Fi ADB serial (or connect `host:port` first) | Strict `host:port` validation + clean session handoff + live HUD re-sync |
 | `get_ui_tree` | Pruned numbered accessibility tree `[1] Label (x,y,w,h)` + HUD green box overlay | Fail-closed Vault block + `<1ms`/ONNX injection redaction |
 | `screenshot_crop` | On-demand cropped PNG by `node_id` or `(x,y,w,h)` | Fail-closed: returns blank black placeholder PNG when Vault active |
 | `tap_node` | Tap numbered UI node by `node_id` | Live Vault + Red-Crosshair Approval Gate + Post-approval TOCTOU re-check |
 | `tap_xy` | Tap raw video coordinates `(x, y)` | Always requires Red-Crosshair Approval (`Space` Allow / `Esc` Deny / 30s DENY) |
-| `swipe` | Smooth interpolated touch swipe | Live Vault check |
+| `swipe` | Smooth interpolated touch swipe (`x1, y1, x2, y2, duration_ms`) | Live Vault check |
 | `type_text` | Inject UTF-8 text (`<=300` bytes) over `scrcpy` binary control channel | Live Vault check |
 | `press_key` | Press Android key by name (`home`, `back`, `enter`, `recents`, ...) or keycode | Live Vault check |
 | `open_url` | Open URL via Android `VIEW` intent | Strict `http://` & `https://` allowlist (blocks `tel:`, `sms:`, `file:`, `content:`, `intent:`, USSD, shell metachars) |
@@ -179,7 +190,8 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 - **Forced Loopback + 32-Byte Bearer Token**: Refuses `0.0.0.0` or LAN addresses without explicit `--allow-lan`; constant-time token verification protects all `/api/*`, `/mcp`, and `/ws/*` endpoints.
 - **Fail-Closed Protected App Vault (44 Built-In Rules)**: Continuously monitors live active display focus (`dumpsys window displays`, ignoring stale `LAST ANR` snapshots). Banking, Alipay, WeChat Pay activities, 2FA authenticators, password managers, System Settings, permission dialogs, and unknown foreground states instantaneously blank the stream and hard-block all control calls. Add custom prefixes via `--protect <pkg>`.
 - **Red-Crosshair Human-in-the-Loop Gate**: Sensitive labels/IDs (or custom `--approve-pattern <REGEX>`) suspend MCP calls and flash a red crosshair + countdown bar on the 60fps HUD. `Space` allows once; `Esc`, channel drop, or timeout always resolves as `DENY`.
-- **On-Screen Prompt-Injection Guard**: Strips invisible Unicode Tag/BiDi smuggling and override phrases in `<1ms`, with optional loopback-only local ONNX escalation (`--onnx-guard` -> `http://127.0.0.1:18090/scan` serving [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)).
+- **On-Screen Prompt-Injection Guard**: Strips invisible Unicode Tag/BiDi smuggling and override phrases in `<1ms`, with an offline `scrcpy-shield demo-scan` playground ([examples/demo-screen-injection](./examples/demo-screen-injection/)) and a ready-to-run loopback-only ONNX sidecar ([examples/shield_sidecar.py](./examples/shield_sidecar.py) serving [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)).
+- **Persistent Policy Config (`~/.scrcpy-shield/policy.toml`)**: Run `scrcpy-shield init-policy` once to persist extra protected packages, approval regexes, approval timeout, and local ONNX sidecar settings across `serve`, `mcp`, and `doctor`.
 
 ---
 
@@ -192,9 +204,10 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 
 ---
 
-## MCP Directory & Inspector
+## MCP Registries & Inspector
 
-You can also browse `scrcpy-shield` on the [Glama MCP Servers Directory](https://glama.ai/mcp/servers) (listing: [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)) to inspect its 9 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
+- **Official MCP Registry**: `io.github.joey-zhou/scrcpy-shield` (OCI container `ghcr.io/joey-zhou/scrcpy-shield`)
+- **Glama MCP Servers Directory**: Browse [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield) on [Glama MCP Servers](https://glama.ai/mcp/servers) to inspect its 10 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
