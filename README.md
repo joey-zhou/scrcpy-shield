@@ -14,6 +14,8 @@
 [![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-joey-zhou-scrcpy-shield-ad317bf3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-joey-zhou-scrcpy-shield-ad317bf3)
+
 English | [简体中文](./README_CN.md)
 
 </div>
