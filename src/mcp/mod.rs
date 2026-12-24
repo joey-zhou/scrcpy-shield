@@ -10,7 +10,9 @@ use tokio::time::timeout;
 
 use crate::adb::screenshot::CropRegion;
 use crate::cli::VERSION;
-use crate::server::actions::{parse_android_key, ScreenshotCropParams, TapParams};
+use crate::server::actions::{
+    parse_android_key, LaunchIsolatedAppParams, ScreenshotCropParams, TapParams,
+};
 use crate::server::AppState;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -209,7 +211,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "select_device",
-            "description": "Switch the active scrcpy-shield video/control session to another online USB or wireless Android device, optionally connecting to a Wi-Fi ADB `host:port` endpoint first. Cleanly tears down the previous ADB tunnel, pushes scrcpy-server v3.1 to the new target, and notifies the live 60fps browser HUD.",
+            "description": "Switch the active scrcpy-shield video/control session to another online USB or wireless Android device, optionally connecting to a Wi-Fi ADB `host:port` endpoint first. Cleanly tears down the previous ADB tunnel, pushes scrcpy-server v5.2 (or legacy v3.1 fallback) to the new target, and notifies the live 60fps browser HUD.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -415,6 +417,39 @@ pub fn tool_definitions() -> Vec<Value> {
                     }
                 },
                 "required": ["url"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "launch_isolated_app",
+            "description": "Launch an Android app inside an isolated background virtual display (`scrcpy-server v5.2` `new_display` + `vd_destroy_content=true`) so the AI agent never steals focus from or peeks at the user's primary screen and personal notifications. Refuses protected banking/payment/2FA/settings packages fail-closed and scopes Vault/screenshot checks strictly to the virtual `display_id`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 255,
+                        "description": "Strict Android application package name to launch inside the isolated virtual display (e.g. `com.example.app`)."
+                    },
+                    "virtual_display": {
+                        "type": "string",
+                        "minLength": 7,
+                        "maxLength": 20,
+                        "description": "Optional `<WxH/DPI>` virtual display spec (e.g. `1080x1920/240`). Defaults to server `--virtual-display` or `1080x1920/240`."
+                    },
+                    "vd_desktop_mode": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Opt-in Android 17 virtual display desktop mode (`--vd-desktop-mode`, supported on scrcpy v5.2)."
+                    },
+                    "force_stop": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Force-stop the target app before starting it inside the virtual display."
+                    }
+                },
+                "required": ["package"],
                 "additionalProperties": false
             }
         }),
@@ -715,6 +750,44 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 Err(err) => tool_error(err.code, &err.message),
             }
         }
+        "launch_isolated_app" => {
+            let Some(package) = args.get("package").and_then(Value::as_str) else {
+                return tool_error("INVALID_PARAMS", "required string `package`");
+            };
+            let virtual_display = args
+                .get("virtual_display")
+                .and_then(Value::as_str)
+                .map(String::from);
+            let vd_desktop_mode = args.get("vd_desktop_mode").and_then(Value::as_bool);
+            let force_stop = args
+                .get("force_stop")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match state
+                .action_launch_isolated_app(
+                    "mcp",
+                    LaunchIsolatedAppParams {
+                        package: package.to_string(),
+                        virtual_display,
+                        vd_desktop_mode,
+                        force_stop,
+                    },
+                )
+                .await
+            {
+                Ok(status) => tool_text_ok(format!(
+                    "Isolated app '{}' active on virtual display {} (id={}, server v{}, desktop_mode={})",
+                    status.isolated_app.as_deref().unwrap_or(package),
+                    status.virtual_display_spec.as_deref().unwrap_or("?"),
+                    status
+                        .display_id
+                        .map_or_else(|| "pending".to_string(), |d| d.to_string()),
+                    status.scrcpy_version,
+                    status.vd_desktop_mode
+                )),
+                Err(err) => tool_error(err.code, &err.message),
+            }
+        }
         other => tool_error("UNKNOWN_TOOL", &format!("unknown MCP tool '{other}'")),
     }
 }
@@ -766,12 +839,7 @@ mod tests {
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            stream_config: StreamConfig {
-                codec: "h264".to_string(),
-                max_fps: 60,
-                max_size: 1280,
-                bit_rate: 4_000_000,
-            },
+            stream_config: StreamConfig::default(),
             scrcpy_server_override: None,
             auto_download_server: false,
             session: Arc::new(RwLock::new(None)),
@@ -782,7 +850,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_protocol_exposes_ten_tools_and_blocks_dangerous_uris() {
+    async fn mcp_protocol_exposes_eleven_tools_and_enforces_guards() {
         let state = test_state();
 
         let init = handle_jsonrpc_request(
@@ -840,9 +908,50 @@ mod tests {
                 "swipe",
                 "type_text",
                 "press_key",
-                "open_url"
+                "open_url",
+                "launch_isolated_app"
             ]
         );
+
+        let blocked_isolated = handle_jsonrpc_request(
+            &state,
+            JsonRpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(6)),
+                method: "tools/call".to_string(),
+                params: json!({
+                    "name": "launch_isolated_app",
+                    "arguments": { "package": "com.android.settings" }
+                }),
+            },
+        )
+        .await
+        .expect("blocked isolated app");
+        let iso_res = blocked_isolated.result.unwrap();
+        assert_eq!(iso_res["isError"], true);
+        assert!(iso_res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PROTECTED_APP_ACTIVE"));
+
+        let bad_pkg = handle_jsonrpc_request(
+            &state,
+            JsonRpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: Some(json!(7)),
+                method: "tools/call".to_string(),
+                params: json!({
+                    "name": "launch_isolated_app",
+                    "arguments": { "package": "com.bad;rm -rf /" }
+                }),
+            },
+        )
+        .await
+        .expect("invalid isolated pkg");
+        assert!(bad_pkg.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("INVALID_PACKAGE"));
 
         let blocked_call = handle_jsonrpc_request(
             &state,

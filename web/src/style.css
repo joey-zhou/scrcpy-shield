@@ -199,6 +199,12 @@ button.warn {
   background: rgba(127, 29, 29, 0.35);
 }
 
+.pill.isolated {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(14, 116, 144, 0.25);
+}
+
 .viewport-wrap {
   flex: 1;
   min-height: 0;

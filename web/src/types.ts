@@ -33,6 +33,12 @@ export interface SessionStatus {
   frames_forwarded: number;
   frames_masked: number;
   bytes_forwarded: number;
+  scrcpy_version: string;
+  virtual_display: boolean;
+  virtual_display_spec: string | null;
+  display_id: number | null;
+  vd_desktop_mode: boolean;
+  isolated_app: string | null;
   vault: VaultState;
 }
 

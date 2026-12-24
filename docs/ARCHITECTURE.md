@@ -59,9 +59,9 @@ Actions matching sensitive rules (button labels/resource IDs such as `Pay`, `Tra
 src/
   ├── main.rs          # CLI entrypoint (serve / mcp / doctor), config bootstrap
   ├── cli.rs           # Zero-dep argument parsing and help output
-  ├── adb/             # Native ADB client, SHA-256 scrcpy-server jar manager, UI-tree pruner, PNG cropper
-  ├── scrcpy/          # scrcpy-server v3.1 NALU demuxer, vault blanking, binary control encoder
-  ├── mcp/             # stdio & loopback HTTP (/mcp) JSON-RPC 2.0 MCP server (9 tools)
+  ├── adb/             # Native ADB client, wireless pairing, SHA-256 scrcpy-server v5.2/v3.1 jar manager, scoped UI-tree pruner, PNG cropper
+  ├── scrcpy/          # scrcpy-server v5.2 (v3.1 fallback) NALU demuxer, virtual display isolation, vault blanking, binary control encoder
+  ├── mcp/             # stdio & loopback HTTP (/mcp) JSON-RPC 2.0 MCP server (11 tools)
   ├── policy/          # Loopback + Bearer auth, Protected App Vault, URI guard, HITL red-crosshair gate, audit log
   ├── scanner/         # Always-on <1ms on-screen injection guard + loopback ONNX sidecar (joey-zhou/shield-onnx-bi)
   └── server/          # Shared action engine, axum HTTP/WS gateway, rust-embed HUD asset server

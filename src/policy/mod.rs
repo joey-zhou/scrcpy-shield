@@ -210,6 +210,9 @@ mod tests {
         let custom_policy = parse_policy_toml(
             r#"
             approval_timeout_secs = 15
+            virtual_display = "1080x1920/240"
+            start_app = "com.example.sandbox"
+            vd_desktop_mode = true
             extra_protected_packages = ["com.corp.vault"]
             approve_patterns = ["(?i)wire"]
             [onnx]
@@ -221,8 +224,22 @@ mod tests {
         let mut cli_args = ServeArgs::default();
         merge_policy_into_args(&custom_policy, &mut cli_args);
         assert_eq!(cli_args.approval_timeout_secs, 15);
+        assert_eq!(cli_args.virtual_display.as_deref(), Some("1080x1920/240"));
+        assert_eq!(cli_args.start_app.as_deref(), Some("com.example.sandbox"));
+        assert!(cli_args.vd_desktop_mode);
         assert!(cli_args.onnx_guard);
         assert_eq!(cli_args.extra_protected_packages, vec!["com.corp.vault"]);
         assert_eq!(cli_args.approve_patterns, vec!["(?i)wire"]);
+
+        // Explicit CLI --virtual-display overrides policy.toml.
+        let mut override_args = ServeArgs {
+            virtual_display: Some("720x1280/160".to_string()),
+            ..ServeArgs::default()
+        };
+        merge_policy_into_args(&custom_policy, &mut override_args);
+        assert_eq!(
+            override_args.virtual_display.as_deref(),
+            Some("720x1280/160")
+        );
     }
 }

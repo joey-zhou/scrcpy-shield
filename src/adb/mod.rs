@@ -7,9 +7,20 @@ pub mod ui_tree;
 mod tests {
     use std::time::Duration;
 
-    use super::client::{parse_adb_devices, parse_foreground_app};
+    use super::client::{
+        build_scrcpy_server_command, parse_adb_devices, parse_foreground_app,
+        parse_foreground_app_for_display, parse_surfaceflinger_display_id,
+        parse_top_focused_display_id, parse_virtual_display_id, validate_android_package_name,
+        validate_pairing_code, validate_virtual_display_spec, validate_wireless_adb_address,
+        ScrcpyLaunchConfig,
+    };
     use super::screenshot::{crop_and_resize_png, encode_vault_blank_png, CropRegion};
-    use super::ui_tree::{parse_and_prune_ui_tree, parse_bounds};
+    use super::server_jar::{
+        detect_server_version, ScrcpyProtocolVersion, SCRCPY_SERVER_SHA256,
+        SCRCPY_SERVER_V3_1_SHA256,
+    };
+    use super::ui_tree::{parse_and_prune_ui_tree, parse_and_prune_ui_tree_scoped, parse_bounds};
+    use crate::cli::{parse_args, Command};
     use crate::policy::approval::ApprovalGate;
     use crate::scanner::ScreenInjectionScanner;
 
@@ -141,5 +152,172 @@ WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
         assert!(!cropped.vault_masked);
         assert_eq!((cropped.width, cropped.height), (80, 60));
         assert!(cropped.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn enforces_virtual_display_isolation_v5_2_commands_and_pairing_validation() {
+        // Server version detection prefers pinned SHA-256 over filename.
+        assert_eq!(
+            detect_server_version(SCRCPY_SERVER_SHA256, std::path::Path::new("server.jar")),
+            (ScrcpyProtocolVersion::V5_2, true)
+        );
+        assert_eq!(
+            detect_server_version(
+                SCRCPY_SERVER_V3_1_SHA256,
+                std::path::Path::new("server.jar")
+            ),
+            (ScrcpyProtocolVersion::V3_1, true)
+        );
+        assert_eq!(
+            detect_server_version("deadbeef", std::path::Path::new("scrcpy-server-v3.1")),
+            (ScrcpyProtocolVersion::V3_1, false)
+        );
+
+        // scrcpy v5.2 command uses send_stream_meta, vd_name, vd_destroy_content, and opt-in desktop mode.
+        let v5_cmd = build_scrcpy_server_command(&ScrcpyLaunchConfig {
+            version: ScrcpyProtocolVersion::V5_2,
+            scid: 0x1a2b,
+            codec: "h264".to_string(),
+            max_fps: 60,
+            max_size: 1280,
+            bit_rate: 4_000_000,
+            virtual_display: Some("1080x1920/240".to_string()),
+            vd_desktop_mode: true,
+            vd_name: Some("scrcpy-shield-00001a2b".to_string()),
+        });
+        assert!(v5_cmd.contains("Server 5.2 "));
+        assert!(v5_cmd.contains("send_stream_meta=true"));
+        assert!(!v5_cmd.contains("send_codec_meta"));
+        assert!(v5_cmd.contains("new_display=1080x1920/240"));
+        assert!(v5_cmd.contains("vd_destroy_content=true"));
+        assert!(v5_cmd.contains("vd_name=scrcpy-shield-00001a2b"));
+        assert!(v5_cmd.contains("vd_desktop_mode=true"));
+
+        // Legacy v3.1 fallback uses send_codec_meta and omits v5.2-only flags.
+        let v3_cmd = build_scrcpy_server_command(&ScrcpyLaunchConfig {
+            version: ScrcpyProtocolVersion::V3_1,
+            scid: 0x1a2b,
+            codec: "h264".to_string(),
+            max_fps: 60,
+            max_size: 1280,
+            bit_rate: 4_000_000,
+            virtual_display: Some("1080x1920/240".to_string()),
+            vd_desktop_mode: true,
+            vd_name: Some("scrcpy-shield-00001a2b".to_string()),
+        });
+        assert!(v3_cmd.contains("Server 3.1 "));
+        assert!(v3_cmd.contains("send_codec_meta=true"));
+        assert!(v3_cmd.contains("new_display=1080x1920/240"));
+        assert!(v3_cmd.contains("vd_destroy_content=true"));
+        assert!(!v3_cmd.contains("vd_desktop_mode"));
+        assert!(!v3_cmd.contains("vd_name"));
+
+        // Virtual display ID parsing from scrcpy stdout.
+        assert_eq!(
+            parse_virtual_display_id("[server] INFO: New display: 1080x1920/240 (id=3)"),
+            Some(3)
+        );
+        assert_eq!(parse_virtual_display_id("New display: 0x0/0 (id=0)"), None);
+
+        // Foreground app detection is strictly isolated per display_id (never leaks Display 0).
+        let multi_display = "\
+WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)
+  Display: mDisplayId=0 rootTasks=3
+    mCurrentFocus=Window{aaa u0 com.android.settings/.Settings}
+    mFocusedApp=ActivityRecord{bbb u0 com.android.settings/.Settings t1}
+  Display: mDisplayId=3 rootTasks=1
+    mCurrentFocus=Window{ccc u0 com.example.agentapp/.MainActivity}
+    mFocusedApp=ActivityRecord{ddd u0 com.example.agentapp/.MainActivity t2}
+";
+        assert_eq!(
+            parse_foreground_app_for_display(multi_display, Some(3))
+                .unwrap()
+                .package,
+            "com.example.agentapp"
+        );
+        assert_eq!(
+            parse_foreground_app_for_display(multi_display, Some(0))
+                .unwrap()
+                .package,
+            "com.android.settings"
+        );
+        assert!(parse_foreground_app_for_display(multi_display, Some(9)).is_none());
+        assert_eq!(
+            parse_top_focused_display_id("  FocusedDisplayId: 3\n"),
+            Some(3)
+        );
+        assert_eq!(
+            parse_top_focused_display_id("  mTopFocusedDisplayId=2\n"),
+            Some(2)
+        );
+
+        // SurfaceFlinger ID mapping matches vd_name first and uniqueId second.
+        let sf_dump = "\
+Display 4619827820427265280 (HWC display 0): port=0 displayName=\"main\"
+Display 11529215050235899651 (virtual): displayName=\"scrcpy-shield-00001a2b\"
+";
+        assert_eq!(
+            parse_surfaceflinger_display_id("", sf_dump, 3, Some("scrcpy-shield-00001a2b"))
+                .as_deref(),
+            Some("11529215050235899651")
+        );
+        assert!(parse_surfaceflinger_display_id("", sf_dump, 3, Some("missing")).is_none());
+
+        // Scoped UI tree drops foreign packages and fails closed if target package has zero nodes.
+        let mixed_xml = r#"<hierarchy rotation="0">
+          <node package="com.private.sms" text="Secret OTP 999999" class="android.widget.TextView" clickable="true" enabled="true" bounds="[0,0][500,100]" />
+          <node package="com.example.agentapp" text="Continue" class="android.widget.Button" clickable="true" enabled="true" bounds="[0,200][500,320]" />
+        </hierarchy>"#;
+        let gate = ApprovalGate::new(Duration::from_secs(30));
+        let scanner = ScreenInjectionScanner::default();
+        let scoped = parse_and_prune_ui_tree_scoped(
+            mixed_xml,
+            1080,
+            1920,
+            &gate,
+            &scanner,
+            Some("com.example.agentapp"),
+        )
+        .expect("scoped tree");
+        assert_eq!(scoped.kept_nodes, 1);
+        assert_eq!(scoped.nodes[0].label, "Continue");
+        assert!(!scoped.compact_text.contains("OTP"));
+        assert!(parse_and_prune_ui_tree_scoped(
+            mixed_xml,
+            1080,
+            1920,
+            &gate,
+            &scanner,
+            Some("com.other.app")
+        )
+        .is_err());
+
+        // Validators and `pair` CLI command reject malformed/injected inputs.
+        assert_eq!(
+            validate_virtual_display_spec("1080x1920/240").unwrap(),
+            "1080x1920/240"
+        );
+        assert_eq!(
+            validate_virtual_display_spec("720x1280").unwrap(),
+            "720x1280"
+        );
+        for bad_vd in ["", "100x100", "1080x1920/0", "1080x1920;id", "abc"] {
+            assert!(validate_virtual_display_spec(bad_vd).is_err(), "{bad_vd}");
+        }
+        assert!(validate_android_package_name("com.example.agent_1").is_ok());
+        for bad_pkg in ["", "single", "?chrome", "+com.example.a", "com.bad;id"] {
+            assert!(validate_android_package_name(bad_pkg).is_err(), "{bad_pkg}");
+        }
+        assert_eq!(validate_pairing_code("123456").unwrap(), "123456");
+        for bad_code in ["12345", "1234567", "12a456", "123 456"] {
+            assert!(validate_pairing_code(bad_code).is_err(), "{bad_code}");
+        }
+        assert!(validate_wireless_adb_address("-s:5555").is_err());
+        assert!(matches!(
+            parse_args(["pair", "192.168.1.50:37099", "654321"]),
+            Ok(Command::Pair(_))
+        ));
+        assert!(parse_args(["pair", "192.168.1.50:37099", "bad"]).is_err());
+        assert!(parse_args(["pair", "192.168.1.50:37099"]).is_err());
     }
 }

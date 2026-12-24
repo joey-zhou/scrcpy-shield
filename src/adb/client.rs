@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use crate::adb::server_jar::{SCRCPY_REMOTE_JAR_PATH, SCRCPY_SERVER_VERSION};
+use crate::adb::server_jar::{ScrcpyProtocolVersion, SCRCPY_REMOTE_JAR_PATH};
 use crate::policy::vault::ForegroundApp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -21,11 +21,15 @@ pub struct AdbDevice {
 
 #[derive(Debug, Clone)]
 pub struct ScrcpyLaunchConfig {
+    pub version: ScrcpyProtocolVersion,
     pub scid: u32,
     pub codec: String,
     pub max_fps: u32,
     pub max_size: u32,
     pub bit_rate: u32,
+    pub virtual_display: Option<String>,
+    pub vd_desktop_mode: bool,
+    pub vd_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,14 +155,7 @@ impl AdbClient {
         serial: &str,
         cfg: &ScrcpyLaunchConfig,
     ) -> Result<Child, String> {
-        let scid_hex = format!("{:08x}", cfg.scid);
-        let shell_cmd = format!(
-            "CLASSPATH={SCRCPY_REMOTE_JAR_PATH} app_process / com.genymobile.scrcpy.Server {SCRCPY_SERVER_VERSION} \
-             scid={scid_hex} tunnel_forward=true video=true audio=false control=true \
-             video_codec={} max_fps={} max_size={} video_bit_rate={} \
-             send_device_meta=true send_codec_meta=true send_frame_meta=true send_dummy_byte=true cleanup=true",
-            cfg.codec, cfg.max_fps, cfg.max_size, cfg.bit_rate
-        );
+        let shell_cmd = build_scrcpy_server_command(cfg);
 
         let mut cmd = Command::new(&self.adb_path);
         cmd.args(["-s", serial, "shell", &shell_cmd])
@@ -172,9 +169,18 @@ impl AdbClient {
     }
 
     /// Queries the current foreground Android package/activity.
-    /// Uses `dumpsys window displays` (live displays only, avoiding stale `LAST ANR` snapshots)
-    /// with fallback to `dumpsys activity activities`. Returns `None` on ambiguity so Vault fails closed.
+    /// When `display_id > 0` (isolated virtual display), strictly scopes to that display block
+    /// and never falls back to Display 0 so Vault fails closed on ambiguity.
     pub async fn foreground_app(&self, serial: &str) -> Option<ForegroundApp> {
+        self.foreground_app_on_display(serial, None).await
+    }
+
+    pub async fn foreground_app_on_display(
+        &self,
+        serial: &str,
+        display_id: Option<u32>,
+    ) -> Option<ForegroundApp> {
+        let isolated = display_id.is_some_and(|id| id > 0);
         if let Ok(win_out) = self
             .run_output(
                 &["-s", serial, "shell", "dumpsys", "window", "displays"],
@@ -182,7 +188,7 @@ impl AdbClient {
             )
             .await
         {
-            if let Some(app) = parse_foreground_app(&win_out) {
+            if let Some(app) = parse_foreground_app_for_display(&win_out, display_id) {
                 return Some(app);
             }
         }
@@ -194,7 +200,57 @@ impl AdbClient {
             )
             .await
             .ok()?;
-        parse_foreground_app(&act_out)
+        if isolated {
+            parse_foreground_app_for_display(&act_out, display_id)
+        } else {
+            parse_foreground_app_for_display(&act_out, display_id)
+                .or_else(|| parse_foreground_app(&act_out))
+        }
+    }
+
+    /// Checks which logical display currently owns global input focus (used to guard stock `uiautomator dump`).
+    pub async fn top_focused_display_id(&self, serial: &str) -> Option<u32> {
+        if let Ok(win_out) = self
+            .run_output(
+                &["-s", serial, "shell", "dumpsys", "window", "displays"],
+                Duration::from_secs(4),
+            )
+            .await
+        {
+            if let Some(did) = parse_top_focused_display_id(&win_out) {
+                return Some(did);
+            }
+        }
+        let input_out = self
+            .run_output(
+                &["-s", serial, "shell", "dumpsys", "input"],
+                Duration::from_secs(4),
+            )
+            .await
+            .ok()?;
+        parse_top_focused_display_id(&input_out)
+    }
+
+    pub async fn pair_wireless(&self, address: &str, code: &str) -> Result<String, String> {
+        let validated_addr = validate_wireless_adb_address(address)?;
+        let validated_code = validate_pairing_code(code)?;
+        let out = self
+            .run_output(
+                &["pair", &validated_addr, &validated_code],
+                Duration::from_secs(15),
+            )
+            .await?;
+        let trimmed = out.trim().to_string();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("failed")
+            || lower.contains("unable to connect")
+            || lower.contains("cannot connect")
+            || lower.contains("wrong")
+            || lower.contains("error")
+        {
+            return Err(format!("adb pair failed for {validated_addr}"));
+        }
+        Ok(trimmed)
     }
 
     pub async fn connect_wireless(&self, address: &str) -> Result<String, String> {
@@ -213,21 +269,32 @@ impl AdbClient {
     }
 
     pub async fn open_url(&self, serial: &str, validated_url: &str) -> Result<String, String> {
-        self.run_output(
-            &[
-                "-s",
-                serial,
-                "shell",
-                "am",
-                "start",
-                "-a",
-                "android.intent.action.VIEW",
-                "-d",
-                validated_url,
-            ],
-            Duration::from_secs(8),
-        )
-        .await
+        self.open_url_on_display(serial, validated_url, None).await
+    }
+
+    pub async fn open_url_on_display(
+        &self,
+        serial: &str,
+        validated_url: &str,
+        display_id: Option<u32>,
+    ) -> Result<String, String> {
+        let display_str = display_id.map(|id| id.to_string());
+        let mut args = vec![
+            "-s",
+            serial,
+            "shell",
+            "am",
+            "start",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            validated_url,
+        ];
+        if let Some(did) = display_str.as_deref() {
+            args.push("--display");
+            args.push(did);
+        }
+        self.run_output(&args, Duration::from_secs(8)).await
     }
 
     pub async fn dump_ui_hierarchy_xml(&self, serial: &str) -> Result<String, String> {
@@ -251,12 +318,67 @@ impl AdbClient {
     }
 
     pub async fn screencap_png(&self, serial: &str) -> Result<Vec<u8>, String> {
-        let bytes = self
-            .run_bytes(
-                &["-s", serial, "exec-out", "screencap", "-p"],
-                Duration::from_secs(10),
-            )
-            .await?;
+        self.screencap_png_on_display(serial, None, None).await
+    }
+
+    /// Captures a PNG for the specified display. For isolated virtual displays (`display_id > 0`),
+    /// fails closed if the SurfaceFlinger display ID cannot be mapped—never falls back to Display 0.
+    pub async fn screencap_png_on_display(
+        &self,
+        serial: &str,
+        display_id: Option<u32>,
+        vd_name: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let sf_id = match display_id {
+            Some(did) if did > 0 => {
+                let display_dump = self
+                    .run_output(
+                        &["-s", serial, "shell", "dumpsys", "display"],
+                        Duration::from_secs(4),
+                    )
+                    .await
+                    .unwrap_or_default();
+                let sf_dump = self
+                    .run_output(
+                        &[
+                            "-s",
+                            serial,
+                            "shell",
+                            "dumpsys",
+                            "SurfaceFlinger",
+                            "--display-id",
+                        ],
+                        Duration::from_secs(4),
+                    )
+                    .await
+                    .unwrap_or_default();
+                let resolved = parse_surfaceflinger_display_id(&display_dump, &sf_dump, did, vd_name)
+                    .ok_or_else(|| {
+                        format!(
+                            "cannot resolve SurfaceFlinger display ID for virtual display {did}; refusing to fall back to primary display 0"
+                        )
+                    })?;
+                Some(resolved)
+            }
+            _ => None,
+        };
+
+        let bytes = match sf_id.as_deref() {
+            Some(id) => {
+                self.run_bytes(
+                    &["-s", serial, "exec-out", "screencap", "-d", id, "-p"],
+                    Duration::from_secs(10),
+                )
+                .await?
+            }
+            None => {
+                self.run_bytes(
+                    &["-s", serial, "exec-out", "screencap", "-p"],
+                    Duration::from_secs(10),
+                )
+                .await?
+            }
+        };
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err("adb screencap did not return a valid PNG stream".to_string());
         }
@@ -428,9 +550,76 @@ pub fn parse_adb_devices(raw: &str) -> Vec<AdbDevice> {
     devices
 }
 
+/// Builds the `app_process` command line for upstream `scrcpy-server` v5.2 or legacy v3.1.
+pub fn build_scrcpy_server_command(cfg: &ScrcpyLaunchConfig) -> String {
+    let scid_hex = format!("{:08x}", cfg.scid);
+    let meta_flag = if cfg.version.uses_stream_meta() {
+        "send_stream_meta=true"
+    } else {
+        "send_codec_meta=true"
+    };
+    let mut parts = vec![
+        format!("CLASSPATH={SCRCPY_REMOTE_JAR_PATH}"),
+        "app_process".to_string(),
+        "/".to_string(),
+        "com.genymobile.scrcpy.Server".to_string(),
+        cfg.version.as_str().to_string(),
+        format!("scid={scid_hex}"),
+        "tunnel_forward=true".to_string(),
+        "video=true".to_string(),
+        "audio=false".to_string(),
+        "control=true".to_string(),
+        format!("video_codec={}", cfg.codec),
+        format!("max_fps={}", cfg.max_fps),
+        format!("max_size={}", cfg.max_size),
+        format!("video_bit_rate={}", cfg.bit_rate),
+        "send_device_meta=true".to_string(),
+        meta_flag.to_string(),
+        "send_frame_meta=true".to_string(),
+        "send_dummy_byte=true".to_string(),
+        "cleanup=true".to_string(),
+    ];
+
+    if let Some(vd) = &cfg.virtual_display {
+        parts.push(format!("new_display={vd}"));
+        parts.push("vd_destroy_content=true".to_string());
+        if cfg.version.supports_vd_name() {
+            let name = cfg.vd_name.as_deref().unwrap_or("scrcpy-shield");
+            parts.push(format!("vd_name={name}"));
+        }
+        if cfg.vd_desktop_mode && cfg.version.supports_vd_desktop_mode() {
+            parts.push("vd_desktop_mode=true".to_string());
+        }
+    }
+
+    parts.join(" ")
+}
+
+/// Parses the assigned virtual display ID emitted by `NewDisplayCapture` (`New display: ... (id=2)`).
+pub fn parse_virtual_display_id(line: &str) -> Option<u32> {
+    let idx = line.find("New display:")?;
+    let rest = &line[idx..];
+    let id_start = rest.find("(id=")? + 4;
+    let digits: String = rest[id_start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let id: u32 = digits.parse().ok()?;
+    (id > 0).then_some(id)
+}
+
 /// Parses foreground `package/activity` from `dumpsys window displays` or `dumpsys activity activities`.
 /// Skips `WINDOW MANAGER LAST ANR` sections so historical crash snapshots never override live focus.
 pub fn parse_foreground_app(dumpsys_output: &str) -> Option<ForegroundApp> {
+    parse_foreground_app_for_display(dumpsys_output, None)
+}
+
+/// Scopes foreground focus extraction to a specific logical `display_id` when provided.
+/// For virtual displays (`display_id > 0`), never reads lines outside that display's block.
+pub fn parse_foreground_app_for_display(
+    dumpsys_output: &str,
+    target_display_id: Option<u32>,
+) -> Option<ForegroundApp> {
     const MARKERS: &[&str] = &[
         "mCurrentFocus=",
         "mFocusedApp=",
@@ -441,17 +630,39 @@ pub fn parse_foreground_app(dumpsys_output: &str) -> Option<ForegroundApp> {
 
     let mut live_lines = Vec::new();
     let mut in_last_anr = false;
+    let mut current_display: Option<u32> = None;
+    let mut saw_display_header = false;
+
     for line in dumpsys_output.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("WINDOW MANAGER LAST ANR") {
             in_last_anr = true;
+            current_display = None;
             continue;
         }
         if in_last_anr && trimmed.starts_with("WINDOW MANAGER ") {
             in_last_anr = false;
         }
-        if !in_last_anr {
-            live_lines.push(trimmed);
+        if in_last_anr {
+            continue;
+        }
+        if let Some(did) = parse_display_section_header(trimmed) {
+            saw_display_header = true;
+            current_display = Some(did);
+            continue;
+        }
+        match target_display_id {
+            Some(target) if target > 0 => {
+                if current_display == Some(target) {
+                    live_lines.push(trimmed);
+                }
+            }
+            Some(0) => {
+                if current_display == Some(0) || !saw_display_header {
+                    live_lines.push(trimmed);
+                }
+            }
+            _ => live_lines.push(trimmed),
         }
     }
 
@@ -466,6 +677,99 @@ pub fn parse_foreground_app(dumpsys_output: &str) -> Option<ForegroundApp> {
         }
     }
     None
+}
+
+fn parse_display_section_header(trimmed: &str) -> Option<u32> {
+    if let Some(rest) = trimmed.strip_prefix("Display: mDisplayId=") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    if let Some(rest) = trimmed.strip_prefix("Display #") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    None
+}
+
+/// Parses `mTopFocusedDisplayId=N` (`dumpsys window displays`) or `FocusedDisplayId: N` (`dumpsys input`).
+pub fn parse_top_focused_display_id(dumpsys_output: &str) -> Option<u32> {
+    for line in dumpsys_output.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "mTopFocusedDisplayId=",
+            "mFocusedDisplayId=",
+            "FocusedDisplayId:",
+        ] {
+            if let Some(idx) = trimmed.find(prefix) {
+                let rest = trimmed[idx + prefix.len()..].trim_start();
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(id) = digits.parse::<u32>() {
+                    return Some(id);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Maps a logical Android virtual display ID (and optional `vd_name`) to its SurfaceFlinger ID for `screencap -d`.
+pub fn parse_surfaceflinger_display_id(
+    display_dump: &str,
+    sf_dump: &str,
+    logical_display_id: u32,
+    vd_name: Option<&str>,
+) -> Option<String> {
+    if let Some(name) = vd_name.filter(|s| !s.is_empty()) {
+        let needle = format!("displayName=\"{name}\"");
+        for line in sf_dump.lines() {
+            if line.contains(&needle) {
+                if let Some(id) = extract_sf_numeric_id(line) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+
+    // Fallback: extract uniqueId from `dumpsys display` for `mDisplayId=<N>`, then match in SurfaceFlinger output.
+    let mut current_display: Option<u32> = None;
+    let mut unique_id: Option<String> = None;
+    for line in display_dump.lines() {
+        let trimmed = line.trim();
+        if let Some(idx) = trimmed.find("mDisplayId=") {
+            let rest = &trimmed[idx + "mDisplayId=".len()..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(id) = digits.parse::<u32>() {
+                current_display = Some(id);
+            }
+        }
+        if current_display == Some(logical_display_id) {
+            if let Some(idx) = trimmed.find("uniqueId=\"") {
+                let rest = &trimmed[idx + "uniqueId=\"".len()..];
+                if let Some(end) = rest.find('"') {
+                    unique_id = Some(rest[..end].to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(uid) = unique_id {
+        for line in sf_dump.lines() {
+            if line.contains(&uid) {
+                if let Some(id) = extract_sf_numeric_id(line) {
+                    return Some(id);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_sf_numeric_id(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix("Display ")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then_some(digits)
 }
 
 fn extract_component_from_line(line: &str) -> Option<ForegroundApp> {
@@ -494,11 +798,14 @@ fn extract_component_from_line(line: &str) -> Option<ForegroundApp> {
     None
 }
 
-/// Validates a wireless ADB `host:port` endpoint, rejecting whitespace and shell metacharacters.
+/// Validates a wireless ADB `host:port` endpoint, rejecting whitespace, leading flags, and shell metacharacters.
 pub fn validate_wireless_adb_address(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 255 {
         return Err("wireless ADB address must be a non-empty host:port".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("wireless ADB address must not start with '-'".to_string());
     }
     if trimmed.chars().any(|c| {
         c.is_whitespace()
@@ -521,6 +828,73 @@ pub fn validate_wireless_adb_address(raw: &str) -> Result<String, String> {
         .map_err(|_| format!("invalid wireless ADB port '{port_str}'"))?;
     if host.is_empty() || port == 0 {
         return Err("wireless ADB host and port must be non-empty".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates an Android 11+ wireless debugging pairing code (strictly 6 ASCII digits).
+pub fn validate_pairing_code(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("pairing code must be exactly 6 ASCII digits".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a `scrcpy` virtual display spec (`<WxH>` or `<WxH/DPI>`).
+pub fn validate_virtual_display_spec(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let (size_part, dpi_part) = match trimmed.split_once('/') {
+        Some((s, d)) => (s, Some(d)),
+        None => (trimmed, None),
+    };
+    let Some((w_str, h_str)) = size_part.split_once('x') else {
+        return Err(
+            "virtual display spec must match <WxH> or <WxH/DPI> (e.g. 1080x1920/240)".to_string(),
+        );
+    };
+    let width: u32 = w_str
+        .parse()
+        .map_err(|_| format!("invalid virtual display width '{w_str}'"))?;
+    let height: u32 = h_str
+        .parse()
+        .map_err(|_| format!("invalid virtual display height '{h_str}'"))?;
+    if !(240..=4096).contains(&width) || !(240..=4096).contains(&height) {
+        return Err("virtual display width and height must be between 240 and 4096".to_string());
+    }
+    if let Some(dpi_str) = dpi_part {
+        let dpi: u32 = dpi_str
+            .parse()
+            .map_err(|_| format!("invalid virtual display DPI '{dpi_str}'"))?;
+        if !(72..=960).contains(&dpi) {
+            return Err("virtual display DPI must be between 72 and 960".to_string());
+        }
+        Ok(format!("{width}x{height}/{dpi}"))
+    } else {
+        Ok(format!("{width}x{height}"))
+    }
+}
+
+/// Validates an Android application package ID (e.g. `com.example.app`), rejecting shell chars and fuzzy `?` syntax.
+pub fn validate_android_package_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return Err("Android package name must be 1..=255 characters".to_string());
+    }
+    let segments: Vec<&str> = trimmed.split('.').collect();
+    if segments.len() < 2 {
+        return Err(format!(
+            "invalid Android package name '{trimmed}' (expected dot-separated segments)"
+        ));
+    }
+    for seg in segments {
+        let mut chars = seg.chars();
+        let Some(first) = chars.next() else {
+            return Err(format!("invalid Android package name '{trimmed}'"));
+        };
+        if !first.is_ascii_alphabetic() || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("invalid Android package name '{trimmed}'"));
+        }
     }
     Ok(trimmed.to_string())
 }

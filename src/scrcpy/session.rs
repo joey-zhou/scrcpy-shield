@@ -4,21 +4,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::Child;
 use tokio::sync::{broadcast, mpsc, watch, RwLock};
 use tokio::time::{sleep, timeout};
 
-use crate::adb::client::{AdbClient, AdbDevice, ScrcpyLaunchConfig};
-use crate::adb::server_jar::SCRCPY_REMOTE_JAR_PATH;
+use crate::adb::client::{parse_virtual_display_id, AdbClient, AdbDevice, ScrcpyLaunchConfig};
+use crate::adb::server_jar::{ScrcpyProtocolVersion, SCRCPY_REMOTE_JAR_PATH};
 use crate::policy::audit::{AuditLog, AuditSeverity};
-use crate::policy::vault::{ProtectedAppVault, VaultState};
+use crate::policy::vault::{ForegroundApp, ProtectedAppVault, VaultState};
 use crate::scrcpy::protocol::{
     encode_inject_keycode, encode_inject_text, encode_inject_touch, encode_reset_video,
-    encode_swipe_packets, encode_ws_meta_frame, encode_ws_vault_blank_frame, encode_ws_video_frame,
-    parse_avc_codec_string, parse_device_name, parse_frame_header, parse_video_header,
-    VideoStreamMeta, ACTION_DOWN, ACTION_UP, POINTER_ID_GENERIC_FINGER,
+    encode_start_app, encode_swipe_packets, encode_ws_meta_frame, encode_ws_vault_blank_frame,
+    encode_ws_video_frame, parse_avc_codec_string, parse_device_name, parse_stream_packet_header,
+    parse_video_codec_header, parse_video_header, ParsedStreamPacket, VideoStreamMeta, ACTION_DOWN,
+    ACTION_UP, POINTER_ID_GENERIC_FINGER,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +35,12 @@ pub struct SessionStatus {
     pub frames_forwarded: u64,
     pub frames_masked: u64,
     pub bytes_forwarded: u64,
+    pub scrcpy_version: String,
+    pub virtual_display: bool,
+    pub virtual_display_spec: Option<String>,
+    pub display_id: Option<u32>,
+    pub vd_desktop_mode: bool,
+    pub isolated_app: Option<String>,
     pub vault: VaultState,
 }
 
@@ -48,6 +55,12 @@ pub struct ScrcpySession {
     adb: AdbClient,
     device: AdbDevice,
     local_port: u16,
+    server_version: ScrcpyProtocolVersion,
+    virtual_display_spec: Option<String>,
+    vd_desktop_mode: bool,
+    vd_name: Option<String>,
+    display_id_rx: watch::Receiver<Option<u32>>,
+    isolated_app: Arc<RwLock<Option<String>>>,
     meta: Arc<RwLock<Option<VideoStreamMeta>>>,
     avc_profile: Arc<RwLock<Option<String>>>,
     cached_config_ws: Arc<RwLock<Option<Vec<u8>>>>,
@@ -67,6 +80,25 @@ pub struct StreamConfig {
     pub max_fps: u32,
     pub max_size: u32,
     pub bit_rate: u32,
+    pub virtual_display: Option<String>,
+    pub start_app: Option<String>,
+    pub start_app_force_stop: bool,
+    pub vd_desktop_mode: bool,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            codec: "h264".to_string(),
+            max_fps: 60,
+            max_size: 1280,
+            bit_rate: 4_000_000,
+            virtual_display: None,
+            start_app: None,
+            start_app_force_stop: false,
+            vd_desktop_mode: false,
+        }
+    }
 }
 
 impl ScrcpySession {
@@ -74,6 +106,7 @@ impl ScrcpySession {
         adb: AdbClient,
         device: AdbDevice,
         server_jar_path: &Path,
+        server_version: ScrcpyProtocolVersion,
         stream: StreamConfig,
         vault: ProtectedAppVault,
         audit: AuditLog,
@@ -87,12 +120,19 @@ impl ScrcpySession {
             .forward_localabstract(&device.serial, &socket_name)
             .await?;
 
+        let is_virtual_display = stream.virtual_display.is_some();
+        let vd_name = is_virtual_display.then(|| format!("scrcpy-shield-{scid:08x}"));
+
         let launch_cfg = ScrcpyLaunchConfig {
+            version: server_version,
             scid,
             codec: stream.codec,
             max_fps: stream.max_fps,
             max_size: stream.max_size,
             bit_rate: stream.bit_rate,
+            virtual_display: stream.virtual_display.clone(),
+            vd_desktop_mode: stream.vd_desktop_mode,
+            vd_name: vd_name.clone(),
         };
         let mut child = match adb.spawn_scrcpy_server(&device.serial, &launch_cfg) {
             Ok(c) => c,
@@ -101,6 +141,26 @@ impl ScrcpySession {
                 return Err(err);
             }
         };
+
+        let (display_id_tx, display_id_rx) = watch::channel::<Option<u32>>(None);
+        if let Some(stdout) = child.stdout.take() {
+            let tx = display_id_tx.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(did) = parse_virtual_display_id(&line) {
+                        tx.send_replace(Some(did));
+                    }
+                }
+            });
+        }
+        // Drain stderr so server log volume can never block the pipe.
+        if let Some(mut stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                let mut sink = tokio::io::sink();
+                let _ = tokio::io::copy(&mut stderr, &mut sink).await;
+            });
+        }
 
         // Connect video socket first and read the 1-byte dummy byte emitted by scrcpy-server
         // once its LocalServerSocket is ready.
@@ -121,12 +181,38 @@ impl ScrcpySession {
             .map_err(|e| format!("failed reading scrcpy device meta: {e}"))?;
         let device_name = parse_device_name(&name_buf);
 
-        let mut header_buf = [0u8; 12];
-        video_stream
-            .read_exact(&mut header_buf)
-            .await
-            .map_err(|e| format!("failed reading scrcpy video header: {e}"))?;
-        let (video_codec, width, height) = parse_video_header(&header_buf)?;
+        let (video_codec, width, height) = match server_version {
+            ScrcpyProtocolVersion::V3_1 => {
+                let mut header_buf = [0u8; 12];
+                video_stream
+                    .read_exact(&mut header_buf)
+                    .await
+                    .map_err(|e| format!("failed reading scrcpy v3.1 video header: {e}"))?;
+                parse_video_header(&header_buf)?
+            }
+            ScrcpyProtocolVersion::V5_2 => {
+                let mut codec_buf = [0u8; 4];
+                video_stream
+                    .read_exact(&mut codec_buf)
+                    .await
+                    .map_err(|e| format!("failed reading scrcpy v5.2 video codec header: {e}"))?;
+                let codec = parse_video_codec_header(&codec_buf)?;
+                let mut session_buf = [0u8; 12];
+                video_stream
+                    .read_exact(&mut session_buf)
+                    .await
+                    .map_err(|e| format!("failed reading scrcpy v5.2 session meta: {e}"))?;
+                match parse_stream_packet_header(&session_buf, ScrcpyProtocolVersion::V5_2)? {
+                    ParsedStreamPacket::Session { width, height, .. } => (codec, width, height),
+                    ParsedStreamPacket::Frame(_) => {
+                        return Err(
+                            "expected scrcpy v5.2 session metadata packet before first video frame"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        };
         let initial_meta = VideoStreamMeta {
             device_name,
             codec: video_codec,
@@ -134,9 +220,32 @@ impl ScrcpySession {
             height,
         };
 
-        // Evaluate foreground app immediately before releasing a single video frame (fail-closed).
-        let initial_fg = adb.foreground_app(&device.serial).await;
-        let initial_vault = vault.evaluate(initial_fg.as_ref());
+        // Wait briefly for scrcpy-server stdout to report the new virtual display ID.
+        if is_virtual_display && display_id_rx.borrow().is_none() {
+            let mut wait_rx = display_id_rx.clone();
+            let _ = timeout(
+                Duration::from_millis(1500),
+                wait_rx.wait_for(|v| v.is_some()),
+            )
+            .await;
+        }
+        let initial_display_id = *display_id_rx.borrow();
+
+        // Evaluate foreground app on target display immediately before releasing video frames (fail-closed).
+        let initial_vault = if is_virtual_display {
+            match initial_display_id {
+                Some(did) => {
+                    let fg = adb
+                        .foreground_app_on_display(&device.serial, Some(did))
+                        .await;
+                    vault.evaluate(fg.as_ref())
+                }
+                None => VaultState::unknown_fail_closed(),
+            }
+        } else {
+            let fg = adb.foreground_app_on_display(&device.serial, Some(0)).await;
+            vault.evaluate(fg.as_ref())
+        };
 
         let (video_tx, _) = broadcast::channel::<Vec<u8>>(64);
         let (vault_events, _) = broadcast::channel::<VaultState>(32);
@@ -147,6 +256,7 @@ impl ScrcpySession {
         let avc_profile = Arc::new(RwLock::new(None));
         let cached_config_ws = Arc::new(RwLock::new(None));
         let vault_state = Arc::new(RwLock::new(initial_vault.clone()));
+        let isolated_app = Arc::new(RwLock::new(None));
         let frames_forwarded = Arc::new(AtomicU64::new(0));
         let frames_masked = Arc::new(AtomicU64::new(0));
         let bytes_forwarded = Arc::new(AtomicU64::new(0));
@@ -170,6 +280,7 @@ impl ScrcpySession {
 
         // 2. Video demuxer + fail-closed vault masking task
         let video_tx_clone = video_tx.clone();
+        let meta_video = meta_lock.clone();
         let cached_cfg_clone = cached_config_ws.clone();
         let avc_profile_clone = avc_profile.clone();
         let vault_state_video = vault_state.clone();
@@ -188,8 +299,27 @@ impl ScrcpySession {
                 if read_res.is_err() {
                     break;
                 }
-                let Ok(pkt_hdr) = parse_frame_header(&hdr) else {
-                    break;
+                let pkt_hdr = match parse_stream_packet_header(&hdr, server_version) {
+                    Ok(ParsedStreamPacket::Session { width, height, .. }) => {
+                        let updated_meta = {
+                            let mut guard = meta_video.write().await;
+                            if let Some(m) = guard.as_mut() {
+                                m.width = width;
+                                m.height = height;
+                                Some(m.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(m) = updated_meta {
+                            if !vault_state_video.read().await.blocked {
+                                let _ = video_tx_clone.send(encode_ws_meta_frame(&m));
+                            }
+                        }
+                        continue;
+                    }
+                    Ok(ParsedStreamPacket::Frame(h)) => h,
+                    Err(_) => break,
                 };
                 let mut payload = vec![0u8; pkt_hdr.packet_size as usize];
                 if video_stream.read_exact(&mut payload).await.is_err() {
@@ -221,9 +351,11 @@ impl ScrcpySession {
             }
         });
 
-        // 3. Real-time foreground package watcher (enforces Protected App Vault transitions)
+        // 3. Real-time foreground package watcher scoped to target display (fail-closed)
         let adb_watch = adb.clone();
         let serial_watch = device.serial.clone();
+        let vault_watch = vault.clone();
+        let display_id_watch = display_id_rx.clone();
         let vault_state_watch = vault_state.clone();
         let vault_events_watch = vault_events.clone();
         let video_tx_watch = video_tx.clone();
@@ -236,8 +368,23 @@ impl ScrcpySession {
                     _ = fg_shutdown.changed() => break,
                     _ = sleep(Duration::from_millis(450)) => {}
                 }
-                let fg = adb_watch.foreground_app(&serial_watch).await;
-                let next_state = vault.evaluate(fg.as_ref());
+                let next_state = if is_virtual_display {
+                    let current_did = *display_id_watch.borrow();
+                    match current_did {
+                        Some(did) => {
+                            let fg = adb_watch
+                                .foreground_app_on_display(&serial_watch, Some(did))
+                                .await;
+                            vault_watch.evaluate(fg.as_ref())
+                        }
+                        None => VaultState::unknown_fail_closed(),
+                    }
+                } else {
+                    let fg = adb_watch
+                        .foreground_app_on_display(&serial_watch, Some(0))
+                        .await;
+                    vault_watch.evaluate(fg.as_ref())
+                };
                 let prev_state = {
                     let mut guard = vault_state_watch.write().await;
                     let prev = guard.clone();
@@ -299,25 +446,37 @@ impl ScrcpySession {
             adb_clean.remove_forward(&serial_clean, local_port).await;
         });
 
+        let vd_summary = match (&stream.virtual_display, initial_display_id) {
+            (Some(spec), Some(did)) => format!(", virtual_display={spec} (id={did})"),
+            (Some(spec), None) => format!(", virtual_display={spec} (id=pending)"),
+            (None, _) => String::new(),
+        };
         audit
             .record(
                 AuditSeverity::Info,
                 "scrcpy",
                 format!(
-                    "Connected {} ({} {}x{}, {})",
+                    "Connected {} ({} {}x{}, {}, server v{}{vd_summary})",
                     device.serial,
                     initial_meta.device_name,
                     initial_meta.width,
                     initial_meta.height,
-                    initial_meta.codec.as_str()
+                    initial_meta.codec.as_str(),
+                    server_version.as_str()
                 ),
             )
             .await;
 
-        Ok(Arc::new(Self {
+        let session = Arc::new(Self {
             adb,
             device,
             local_port,
+            server_version,
+            virtual_display_spec: stream.virtual_display,
+            vd_desktop_mode: stream.vd_desktop_mode,
+            vd_name,
+            display_id_rx,
+            isolated_app,
             meta: meta_lock,
             avc_profile,
             cached_config_ws,
@@ -329,7 +488,46 @@ impl ScrcpySession {
             frames_masked,
             bytes_forwarded,
             shutdown_tx,
-        }))
+        });
+
+        if session.is_virtual_display() {
+            if let Some(pkg) = stream.start_app.as_deref() {
+                let eval = vault.evaluate(Some(&ForegroundApp {
+                    package: pkg.to_string(),
+                    activity: None,
+                }));
+                if eval.blocked {
+                    audit
+                        .record(
+                            AuditSeverity::Block,
+                            "vault",
+                            format!(
+                                "Refused to launch protected --start-app '{pkg}' on isolated virtual display (rule: {})",
+                                eval.matched_rule.as_deref().unwrap_or("fail-closed")
+                            ),
+                        )
+                        .await;
+                } else if let Err(err) = session.start_app(pkg, stream.start_app_force_stop).await {
+                    audit
+                        .record(
+                            AuditSeverity::Warn,
+                            "virtual_display",
+                            format!("Failed launching isolated app '{pkg}': {err}"),
+                        )
+                        .await;
+                } else {
+                    audit
+                        .record(
+                            AuditSeverity::Info,
+                            "virtual_display",
+                            format!("Launched isolated app '{pkg}' on virtual display"),
+                        )
+                        .await;
+                }
+            }
+        }
+
+        Ok(session)
     }
 
     pub fn serial(&self) -> &str {
@@ -344,6 +542,41 @@ impl ScrcpySession {
         self.local_port
     }
 
+    pub fn server_version(&self) -> ScrcpyProtocolVersion {
+        self.server_version
+    }
+
+    pub fn is_virtual_display(&self) -> bool {
+        self.virtual_display_spec.is_some()
+    }
+
+    pub fn virtual_display_spec(&self) -> Option<&str> {
+        self.virtual_display_spec.as_deref()
+    }
+
+    pub fn vd_desktop_mode(&self) -> bool {
+        self.vd_desktop_mode
+    }
+
+    pub fn vd_name(&self) -> Option<&str> {
+        self.vd_name.as_deref()
+    }
+
+    pub fn display_id(&self) -> Option<u32> {
+        if self.is_virtual_display() {
+            *self.display_id_rx.borrow()
+        } else {
+            Some(0)
+        }
+    }
+
+    pub async fn start_app(&self, package: &str, force_stop: bool) -> Result<(), String> {
+        let pkt = encode_start_app(package, force_stop)?;
+        self.send_control_packet(pkt).await?;
+        *self.isolated_app.write().await = Some(package.to_string());
+        Ok(())
+    }
+
     pub fn subscribe_video(&self) -> broadcast::Receiver<Vec<u8>> {
         self.video_tx.subscribe()
     }
@@ -356,10 +589,26 @@ impl ScrcpySession {
         self.vault_state.read().await.clone()
     }
 
-    /// Re-verifies foreground package right before high-stakes input actions so stale cache cannot be bypassed.
+    /// Re-verifies foreground package on the target display right before high-stakes input actions.
     pub async fn verify_vault_live(&self, vault: &ProtectedAppVault) -> VaultState {
-        let fg = self.adb.foreground_app(&self.device.serial).await;
-        let state = vault.evaluate(fg.as_ref());
+        let state = if self.is_virtual_display() {
+            match self.display_id() {
+                Some(did) => {
+                    let fg = self
+                        .adb
+                        .foreground_app_on_display(&self.device.serial, Some(did))
+                        .await;
+                    vault.evaluate(fg.as_ref())
+                }
+                None => VaultState::unknown_fail_closed(),
+            }
+        } else {
+            let fg = self
+                .adb
+                .foreground_app_on_display(&self.device.serial, Some(0))
+                .await;
+            vault.evaluate(fg.as_ref())
+        };
         let mut guard = self.vault_state.write().await;
         if *guard != state {
             *guard = state.clone();
@@ -397,6 +646,7 @@ impl ScrcpySession {
         let meta = self.meta.read().await.clone();
         let avc_profile = self.avc_profile.read().await.clone();
         let vault = self.vault_state.read().await.clone();
+        let isolated_app = self.isolated_app.read().await.clone();
         SessionStatus {
             connected: true,
             serial: self.device.serial.clone(),
@@ -409,6 +659,12 @@ impl ScrcpySession {
             frames_forwarded: self.frames_forwarded.load(Ordering::Relaxed),
             frames_masked: self.frames_masked.load(Ordering::Relaxed),
             bytes_forwarded: self.bytes_forwarded.load(Ordering::Relaxed),
+            scrcpy_version: self.server_version.as_str().to_string(),
+            virtual_display: self.is_virtual_display(),
+            virtual_display_spec: self.virtual_display_spec.clone(),
+            display_id: self.display_id(),
+            vd_desktop_mode: self.vd_desktop_mode,
+            isolated_app,
             vault,
         }
     }

@@ -43,8 +43,29 @@ pub fn parse_and_prune_ui_tree(
     approval_gate: &ApprovalGate,
     scanner: &dyn PromptInjectionScanner,
 ) -> Result<PrunedUiTree, String> {
+    parse_and_prune_ui_tree_scoped(
+        xml,
+        screen_width,
+        screen_height,
+        approval_gate,
+        scanner,
+        None,
+    )
+}
+
+/// Parses and prunes UI XML. When `expected_package` is provided (virtual display mode),
+/// drops nodes belonging to foreign packages and fails closed if zero nodes match.
+pub fn parse_and_prune_ui_tree_scoped(
+    xml: &str,
+    screen_width: u16,
+    screen_height: u16,
+    approval_gate: &ApprovalGate,
+    scanner: &dyn PromptInjectionScanner,
+    expected_package: Option<&str>,
+) -> Result<PrunedUiTree, String> {
     let mut reader = Reader::from_str(xml);
     let mut total_raw_nodes: usize = 0;
+    let mut matched_target_nodes: usize = 0;
     let mut raw_entries: Vec<(RawNode, String)> = Vec::new();
     let mut seen: HashSet<(String, i32, i32, i32, i32)> = HashSet::new();
     let mut aggregate_text = String::new();
@@ -59,6 +80,12 @@ pub fn parse_and_prune_ui_tree(
                 }
                 total_raw_nodes += 1;
                 if let Some(parsed) = parse_node_element(e) {
+                    if let Some(expected) = expected_package {
+                        if parsed.package.as_deref() != Some(expected) {
+                            continue;
+                        }
+                        matched_target_nodes += 1;
+                    }
                     ui_max_x = ui_max_x.max(parsed.bounds.x + parsed.bounds.width);
                     ui_max_y = ui_max_y.max(parsed.bounds.y + parsed.bounds.height);
 
@@ -111,6 +138,14 @@ pub fn parse_and_prune_ui_tree(
             Ok(Event::Eof) => break,
             Err(e) => return Err(format!("failed to parse uiautomator XML: {e}")),
             _ => {}
+        }
+    }
+
+    if let Some(expected) = expected_package {
+        if matched_target_nodes == 0 {
+            return Err(format!(
+                "isolated virtual display UI dump contained zero nodes for '{expected}'; refusing to return cross-display content"
+            ));
         }
     }
 
@@ -243,6 +278,7 @@ pub fn parse_and_prune_ui_tree(
 }
 
 struct RawNode {
+    package: Option<String>,
     text: String,
     content_desc: String,
     resource_id: Option<String>,
@@ -257,6 +293,7 @@ struct RawNode {
 }
 
 fn parse_node_element(elem: &BytesStart<'_>) -> Option<RawNode> {
+    let mut package = None;
     let mut text = String::new();
     let mut content_desc = String::new();
     let mut resource_id = None;
@@ -272,6 +309,12 @@ fn parse_node_element(elem: &BytesStart<'_>) -> Option<RawNode> {
         let key = attr.key.as_ref();
         let val = attr.unescape_value().ok()?;
         match key {
+            b"package" => {
+                let s = val.trim();
+                if !s.is_empty() {
+                    package = Some(s.to_string());
+                }
+            }
             b"text" => text = val.trim().to_string(),
             b"content-desc" => content_desc = val.trim().to_string(),
             b"resource-id" => {
@@ -296,6 +339,7 @@ fn parse_node_element(elem: &BytesStart<'_>) -> Option<RawNode> {
     let editable = class_short.contains("EditText");
 
     Some(RawNode {
+        package,
         text,
         content_desc,
         resource_id,

@@ -2,13 +2,13 @@
 
 # scrcpy-shield
 
-**`<2MB`（实测 `1.7MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
+**Background Virtual Display Mode（后台隔离虚拟屏，`scrcpy v5.2`）— `<2MB`（实测 `1.8MB`）、`#![forbid(unsafe_code)]` 纯安全 Rust 编写的 Android AI 控屏防火墙、MCP 网关与零安装 60fps 浏览器 WebCodecs HUD。**
 
 [![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-1.7MB%20单文件-brightgreen.svg)](#快速上手)
+[![Binary Size](https://img.shields.io/badge/Binary-1.8MB%20单文件-brightgreen.svg)](#快速上手)
 [![Security](https://img.shields.io/badge/默认安全-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#核心安全防线)
 [![Twin](https://img.shields.io/badge/PC%20双子星-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
 [![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
@@ -22,6 +22,8 @@
 ---
 
 > **独立社区工具声明**：`scrcpy-shield` 是一个面向 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 与 MCP 手机 Agent 工作流的**独立开源安全网关与浏览器 HUD**（与 Genymobile 无隶属或背书关系）。
+
+> **`v0.3.0` 头条新特性 — 后台隔离虚拟屏模式（`scrcpy v5.2`）**：通过 `--virtual-display 1080x1920/240 --start-app com.example.app`（可选 `--vd-desktop-mode`）配合 `vd_destroy_content=true`，将 AI Agent 物理隔离在独立虚拟屏运行目标 App，绝不抢占主屏焦点或窥视个人通知。已内置核验版 `scrcpy-server-v5.2`（保留 `v3.1` 兼容回退）、第 11 个 MCP 工具 `launch_isolated_app`、`scrcpy-shield pair <host:port> <code>` 无线配对、HUD **Virtual Display Isolated** 徽章及审计日志一键导出 JSON。
 
 ## 真机实测演示：60fps WebCodecs HUD、红十字审批与黑屏保险箱
 
@@ -38,19 +40,20 @@
 3. **轮询延迟高且狂烧视觉 Token**：反复执行 `adb shell screencap` 延迟高达 500–800ms，每轮传全屏原图极度消耗视觉 Token。
 4. **Windows 真机兼容差、过程黑盒**：重型 Node/Python/Electron 技术栈在 Windows USB ADB 环境下频频掉链子，且看不到 Agent 下一步究竟要点哪。
 
-`scrcpy-shield` 用**单个约 `1.7MB` 的 Rust 二进制（`#![forbid(unsafe_code)]`）**外加**内嵌零安装 Vue 3 + WebCodecs 60fps 浏览器 HUD** 一次解决上述痛点——协议级复用成熟上游 `scrcpy-server` v3.1（绝不自研 Android 录屏编码器），在 AI Agent 与真机之间立起一道确定性 Fail-Closed 安全防火墙。
+`scrcpy-shield` 用**单个约 `1.8MB` 的 Rust 二进制（`#![forbid(unsafe_code)]`）**外加**内嵌零安装 Vue 3 + WebCodecs 60fps 浏览器 HUD** 一次解决上述痛点——协议级复用成熟上游 `scrcpy-server` v5.2（保留 `v3.1` 兼容回退，绝不自研 Android 录屏编码器），在 AI Agent 与真机之间立起一道确定性 Fail-Closed 安全防火墙。
 
 ### 核心能力对比
 
 | 维度 | 裸 ADB / 通用 Mobile MCP | `scrcpy-shield` |
 |---|---|---|
+| **后台隔离虚拟屏模式** | 抢占主屏并暴露所有个人通知 | **独立 `scrcpy v5.2` 虚拟屏（`--virtual-display` + `--start-app` + `vd_destroy_content=true`，可选 `--vd-desktop-mode`）** |
 | **网络暴露面** | 常裸绑公网/局域网端口且无鉴权 | **默认强锁 `127.0.0.1` 环回 + 强制 32 字节随机 Bearer Token** |
 | **银行 / 支付 / 2FA / 设置** | 原图直接发给云端大模型 | **敏感 App 保险箱（内置 44 条规则）：Fail-Closed 黑屏占位 + 硬拒所有点击** |
 | **高危破坏性操作** | 不经确认直接盲点 | **浏览器 60fps 画面弹出红十字准星悬停审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒）** |
 | **屏幕提示词注入防护** | 无检查直接喂给 LLM | **内置 `<1ms` 隐形 Unicode/指令覆写脱敏 + 可选本地环回 ONNX 侧车（`joey-zhou/shield-onnx-bi`）** |
 | **画面与操控延迟** | `adb screencap` 约 500–800ms | **原生 `scrcpy-server` H.264/H.265 零重编码透传（60fps WebCodecs 硬解）** |
 | **视觉 Token 消耗** | 每轮传整张全屏截图 | **压缩编号无障碍树（过滤 68%–85% 空容器噪声）+ 按需局部裁图 `screenshot_crop`** |
-| **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.7MB` 单文件（Windows / macOS / Linux 原生运行）** |
+| **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.8MB` 单文件（Windows / macOS / Linux 原生运行）** |
 
 ---
 
@@ -94,19 +97,30 @@ scrcpy-shield demo-scan
 scrcpy-shield init-policy
 ```
 
-### 3. 环境自检并自动拉取 SHA-256 校验版 `scrcpy-server`
+### 3. 无线调试配对（可选）、环境自检并拉取 SHA-256 校验版 `scrcpy-server v5.2`
 
 ```bash
+# Android 11+ 无线调试配对（严格校验 host:port 与 6 位配对码）
+scrcpy-shield pair 192.168.1.50:37099 123456
+
+# 环境自检并自动下载 SHA-256 校验版 scrcpy-server-v5.2（支持 v3.1 回退）
 scrcpy-shield doctor --download
 ```
 
-### 4. 启动 60fps 浏览器 HUD + 带鉴权 HTTP MCP（`/mcp`）
+### 4. 启动后台隔离虚拟屏模式（推荐）或主屏镜像 + HUD
 
 ```bash
+# 后台隔离虚拟屏模式：不抢占主屏、不窥视个人通知
+scrcpy-shield serve --virtual-display 1080x1920/240 --start-app com.example.app
+
+# 可选开启 Android 17 虚拟屏桌面模式（scrcpy v5.2）
+scrcpy-shield serve --virtual-display 1920x1080/240 --start-app com.example.app --vd-desktop-mode
+
+# 标准主屏镜像
 scrcpy-shield serve
 ```
 
-在 Chrome / Edge 打开终端打印的 `HUD URL`（`http://127.0.0.1:7788/#token=...`），页面解锁后会自动从地址栏抹除 Token。右侧 **Security & Device** 卡片支持实时刷新并热切换多台 USB / 无线 ADB 设备。
+在 Chrome / Edge 打开终端打印的 `HUD URL`（`http://127.0.0.1:7788/#token=...`），页面解锁后会自动从地址栏抹除 Token。虚拟屏模式下顶部会显示 **Virtual Display Isolated** 徽章，右侧 **Live Audit Timeline** 支持一键 **Export JSON** 导出完整审计日志，**Security & Device** 卡片支持实时刷新并热切换多台 USB / 无线 ADB 设备。
 
 ### 5. 接入 Claude Code / Cursor / OpenCode
 
@@ -133,14 +147,15 @@ scrcpy-shield serve
 
 ---
 
-## 内置 10 个 MCP 工具
+## 内置 11 个 MCP 工具
 
 | 工具名 | 作用 | 安全策略 |
 |---|---|---|
 | `list_devices` | 列举 ADB 连接的 Android 设备与活跃会话 | 环回 + Bearer 鉴权 |
 | `select_device` | 热切换 `scrcpy` 活跃设备，支持先连接无线 ADB `host:port` | 严格 `host:port` 校验 + 平滑切换会话与 HUD 流 |
-| `get_ui_tree` | 抓取并剪枝无障碍树为 `[1] 文本 (x,y,w,h)`，同步在 HUD 叠加绿色编号框 | 保险箱 Fail-Closed 硬拦 + `<1ms`/ONNX 注入脱敏截断 |
-| `screenshot_crop` | 按 `node_id` 或 `(x,y,w,h)` 按需局部裁图返回 PNG | 保险箱激活时零截屏，直接返回纯黑红框占位 PNG |
+| `launch_isolated_app` | 在后台隔离虚拟屏（`new_display` + `vd_destroy_content=true`，可选桌面模式）启动指定 App | 严格包名/规格校验 + Vault 预检 + `display_id` 隔离 |
+| `get_ui_tree` | 抓取并剪枝无障碍树为 `[1] 文本 (x,y,w,h)`，同步在 HUD 叠加绿色编号框 | 保险箱 Fail-Closed 硬拦 + `<1ms`/ONNX 脱敏 + 虚拟屏隔离（严禁泄漏主屏 0） |
+| `screenshot_crop` | 按 `node_id` 或 `(x,y,w,h)` 按需局部裁图返回 PNG | 虚拟屏按 `display_id` 定向 `screencap -d`；保险箱激活时返回纯黑红框占位 PNG |
 | `tap_node` | 按编号 `node_id` 精准点击控件 | 实时保险箱 + 红十字审批 + 审批后二次 TOCTOU 复核 |
 | `tap_xy` | 点击指定视频坐标 `(x, y)` | 强制触发红十字审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒） |
 | `swipe` | 平滑插值滑动手势（`x1, y1, x2, y2, duration_ms`） | 实时保险箱校验 |

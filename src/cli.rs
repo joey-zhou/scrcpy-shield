@@ -1,3 +1,8 @@
+use crate::adb::client::{
+    validate_android_package_name, validate_pairing_code, validate_virtual_display_spec,
+    validate_wireless_adb_address,
+};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_BIND: &str = "127.0.0.1:7788";
 pub const DEFAULT_MAX_FPS: u32 = 60;
@@ -5,6 +10,7 @@ pub const DEFAULT_MAX_SIZE: u32 = 1280;
 pub const DEFAULT_BIT_RATE: u32 = 4_000_000;
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_ONNX_TIMEOUT_MS: u64 = 300;
+pub const DEFAULT_VIRTUAL_DISPLAY_SPEC: &str = "1080x1920/240";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -12,9 +18,16 @@ pub enum Command {
     Version,
     Serve(ServeArgs),
     Mcp(McpArgs),
+    Pair(PairArgs),
     Doctor(DoctorArgs),
     InitPolicy(InitPolicyArgs),
     DemoScan(DemoScanArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairArgs {
+    pub address: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +37,9 @@ pub struct ServeArgs {
     pub allow_lan: bool,
     pub serial: Option<String>,
     pub scrcpy_server: Option<String>,
+    pub virtual_display: Option<String>,
+    pub start_app: Option<String>,
+    pub vd_desktop_mode: bool,
     pub max_fps: u32,
     pub max_size: u32,
     pub bit_rate: u32,
@@ -47,6 +63,9 @@ impl Default for ServeArgs {
             allow_lan: false,
             serial: None,
             scrcpy_server: None,
+            virtual_display: None,
+            start_app: None,
+            vd_desktop_mode: false,
             max_fps: DEFAULT_MAX_FPS,
             max_size: DEFAULT_MAX_SIZE,
             bit_rate: DEFAULT_BIT_RATE,
@@ -114,6 +133,7 @@ where
         "-V" | "--version" => Ok(Command::Version),
         "serve" => parse_serve(&args[1..]).map(Command::Serve),
         "mcp" => parse_mcp(&args[1..]).map(Command::Mcp),
+        "pair" => parse_pair(&args[1..]).map(Command::Pair),
         "doctor" => parse_doctor(&args[1..]).map(Command::Doctor),
         "init-policy" => parse_init_policy(&args[1..]).map(Command::InitPolicy),
         "demo-scan" => parse_demo_scan(&args[1..]).map(Command::DemoScan),
@@ -137,6 +157,18 @@ fn parse_mcp(args: &[String]) -> Result<McpArgs, String> {
     Ok(McpArgs { serve, enable_hud })
 }
 
+fn parse_pair(args: &[String]) -> Result<PairArgs, String> {
+    if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
+        return Err("HELP".to_string());
+    }
+    if args.len() != 2 {
+        return Err("usage: scrcpy-shield pair <host:port> <6-digit-code>".to_string());
+    }
+    let address = validate_wireless_adb_address(&args[0])?;
+    let code = validate_pairing_code(&args[1])?;
+    Ok(PairArgs { address, code })
+}
+
 fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
     let mut cfg = ServeArgs::default();
     let mut i = 0;
@@ -157,6 +189,17 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
             }
             "--scrcpy-server" => {
                 cfg.scrcpy_server = Some(next_value(args, &mut i, "--scrcpy-server")?);
+            }
+            "--virtual-display" => {
+                let raw = next_value(args, &mut i, "--virtual-display")?;
+                cfg.virtual_display = Some(validate_virtual_display_spec(&raw)?);
+            }
+            "--start-app" => {
+                let raw = next_value(args, &mut i, "--start-app")?;
+                cfg.start_app = Some(validate_android_package_name(&raw)?);
+            }
+            "--vd-desktop-mode" => {
+                cfg.vd_desktop_mode = true;
             }
             "--max-fps" => {
                 let raw = next_value(args, &mut i, "--max-fps")?;
@@ -319,6 +362,9 @@ pub fn print_help() {
     );
     println!("  mcp          Run stdio MCP server for Claude Code / Cursor / OpenCode (with companion HUD)");
     println!(
+        "  pair         Pair an Android 11+ device via wireless debugging: pair <host:port> <code>"
+    );
+    println!(
         "  doctor       Check local ADB, connected Android devices, policy.toml, and scrcpy-server"
     );
     println!("  init-policy  Write a starter ~/.scrcpy-shield/policy.toml configuration file");
@@ -335,7 +381,16 @@ pub fn print_help() {
     println!(
         "  -s, --serial <SERIAL>      Target Android device serial (USB or host:port wireless ADB)"
     );
-    println!("  --scrcpy-server <PATH>     Path to upstream scrcpy-server-v3.1 jar");
+    println!(
+        "  --scrcpy-server <PATH>     Path to upstream scrcpy-server-v5.2 (or legacy v3.1) jar"
+    );
+    println!(
+        "  --virtual-display <SPEC>   Isolate agent in a background virtual display (<WxH/DPI>, vd_destroy_content=true)"
+    );
+    println!("  --start-app <PKG>          Launch an Android app package inside the isolated virtual display");
+    println!(
+        "  --vd-desktop-mode          Opt-in Android 17 virtual display desktop mode (scrcpy v5.2)"
+    );
     println!("  --codec <h264|h265>        Video codec passthrough (default: h264)");
     println!("  --max-fps <1..120>         Maximum stream frame rate (default: {DEFAULT_MAX_FPS})");
     println!(

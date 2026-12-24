@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch, RwLock};
 
-use scrcpy_shield::adb::client::AdbClient;
+use scrcpy_shield::adb::client::{
+    validate_android_package_name, validate_virtual_display_spec, AdbClient,
+};
 use scrcpy_shield::adb::server_jar::{
     resolve_server_jar, SCRCPY_SERVER_SHA256, SCRCPY_SERVER_VERSION,
 };
 use scrcpy_shield::adb::ui_tree::parse_and_prune_ui_tree;
 use scrcpy_shield::cli::{
-    parse_args, print_help, Command, DemoScanArgs, DoctorArgs, InitPolicyArgs, McpArgs, ServeArgs,
-    VERSION,
+    parse_args, print_help, Command, DemoScanArgs, DoctorArgs, InitPolicyArgs, McpArgs, PairArgs,
+    ServeArgs, VERSION,
 };
 use scrcpy_shield::mcp::run_stdio_server;
 use scrcpy_shield::policy::approval::ApprovalGate;
@@ -92,6 +94,13 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(Command::Pair(args)) => match run_pair(args).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("pair error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Err(msg) if msg == "HELP" => {
             print_help();
             ExitCode::SUCCESS
@@ -108,6 +117,13 @@ fn run_init_policy(args: InitPolicyArgs) -> Result<(), String> {
     let written = write_starter_policy(target, args.force)?;
     println!("[OK] Wrote starter policy file: {}", written.display());
     println!("     Edit `extra_protected_packages`, `approve_patterns`, or `[onnx]` and run `scrcpy-shield serve`.");
+    Ok(())
+}
+
+async fn run_pair(args: PairArgs) -> Result<(), String> {
+    let adb = AdbClient::discover()?;
+    let msg = adb.pair_wireless(&args.address, &args.code).await?;
+    println!("[OK] {msg}");
     Ok(())
 }
 
@@ -223,14 +239,15 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     match resolve_server_jar(args.scrcpy_server.as_deref(), args.download).await {
         Ok(jar) => {
             println!(
-                "[OK] scrcpy-server    : {} (v{SCRCPY_SERVER_VERSION}, sha256_verified={})",
+                "[OK] scrcpy-server    : {} (v{}, sha256_verified={})",
                 jar.path.display(),
+                jar.version.as_str(),
                 jar.verified_pinned
             );
         }
         Err(err) => {
             println!("[WARN] scrcpy-server  : {err}");
-            println!("       expected sha256: {SCRCPY_SERVER_SHA256}");
+            println!("       expected v{SCRCPY_SERVER_VERSION} sha256: {SCRCPY_SERVER_SHA256}");
         }
     }
 
@@ -279,11 +296,23 @@ async fn build_base_state(args: &mut ServeArgs) -> Result<(AppState, Option<Stri
     let scanner: Arc<dyn PromptInjectionScanner> =
         Arc::new(ScreenInjectionScanner::new(sidecar_cfg)?);
 
+    let virtual_display = match args.virtual_display.as_deref() {
+        Some(spec) => Some(validate_virtual_display_spec(spec)?),
+        None => None,
+    };
+    let start_app = match args.start_app.as_deref() {
+        Some(pkg) => Some(validate_android_package_name(pkg)?),
+        None => None,
+    };
     let stream_config = StreamConfig {
         codec: args.codec.clone(),
         max_fps: args.max_fps,
         max_size: args.max_size,
         bit_rate: args.bit_rate,
+        virtual_display,
+        start_app,
+        start_app_force_stop: false,
+        vd_desktop_mode: args.vd_desktop_mode,
     };
 
     let (ui_tree_events, _) = broadcast::channel(16);
@@ -320,6 +349,7 @@ async fn attach_device_session(
         adb,
         device,
         &server_jar.path,
+        server_jar.version,
         state.stream_config.clone(),
         state.vault.clone(),
         state.audit.clone(),

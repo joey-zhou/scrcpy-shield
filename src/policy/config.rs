@@ -18,6 +18,11 @@ max_fps = 60
 max_size = 1280
 bit_rate = 4000000
 
+# Background Virtual Display Mode (scrcpy v5.2): isolate AI agent off the physical main screen.
+# virtual_display = "1080x1920/240"
+# start_app = "com.example.app"
+# vd_desktop_mode = false
+
 # Additional Android package or activity prefixes blocked fail-closed by Protected App Vault.
 extra_protected_packages = [
     # "com.example.internalbank",
@@ -43,6 +48,9 @@ pub struct PolicyFile {
     pub allow_lan: Option<bool>,
     pub serial: Option<String>,
     pub scrcpy_server: Option<String>,
+    pub virtual_display: Option<String>,
+    pub start_app: Option<String>,
+    pub vd_desktop_mode: Option<bool>,
     pub codec: Option<String>,
     pub max_fps: Option<u32>,
     pub max_size: Option<u32>,
@@ -149,6 +157,15 @@ pub fn merge_policy_into_args(policy: &PolicyFile, args: &mut ServeArgs) {
     }
     if args.scrcpy_server.is_none() {
         args.scrcpy_server = policy.scrcpy_server.clone();
+    }
+    if args.virtual_display.is_none() {
+        args.virtual_display = policy.virtual_display.clone();
+    }
+    if args.start_app.is_none() {
+        args.start_app = policy.start_app.clone();
+    }
+    if !args.vd_desktop_mode && policy.vd_desktop_mode.unwrap_or(false) {
+        args.vd_desktop_mode = true;
     }
     if args.codec == defaults.codec {
         if let Some(codec) = &policy.codec {

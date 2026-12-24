@@ -47,6 +47,7 @@ const selectedSerial = ref<string>("");
 const wirelessInput = ref<string>("");
 const switchingDevice = ref<boolean>(false);
 const connectingWireless = ref<boolean>(false);
+const exportingAudit = ref<boolean>(false);
 const deviceFeedback = ref<string>("");
 const nowMs = ref<number>(Date.now());
 
@@ -485,6 +486,30 @@ async function submitOpenUrl(): Promise<void> {
   }
 }
 
+async function exportAuditJson(): Promise<void> {
+  exportingAudit.value = true;
+  try {
+    const resp = await apiFetch("/api/audit/export");
+    if (!resp.ok) {
+      actionFeedback.value = `Audit export failed (HTTP ${resp.status})`;
+      return;
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `scrcpy-shield-audit-${Date.now()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    actionFeedback.value = `Audit export failed: ${String(err)}`;
+  } finally {
+    exportingAudit.value = false;
+  }
+}
+
 function boxStyle(b: { x: number; y: number; width: number; height: number }) {
   const w = Math.max(1, streamWidth.value);
   const h = Math.max(1, streamHeight.value);
@@ -564,9 +589,14 @@ onBeforeUnmount(() => {
             :class="{ blocked: vault.blocked, pending: !vault.blocked && !!activeApproval }"
           />
           <span>scrcpy-shield</span>
-          <span class="pill">{{ status?.version ?? "0.2.0" }}</span>
+          <span class="pill">{{ status?.version ?? "0.3.0" }}</span>
         </div>
         <div class="pill-row">
+          <span v-if="status?.session?.virtual_display" class="pill isolated">
+            Virtual Display Isolated{{
+              status.session.display_id ? ` · #${status.session.display_id}` : ""
+            }}
+          </span>
           <span class="pill" :class="vault.blocked ? 'danger' : 'safe'">
             {{
               vault.blocked
@@ -679,10 +709,18 @@ onBeforeUnmount(() => {
           <span class="kv-v">{{ status?.session?.device_name ?? status?.session?.model ?? "-" }}</span>
           <span class="kv-k">Foreground</span>
           <span class="kv-v">{{ vault.foreground_package ?? "<unknown>" }}</span>
+          <span class="kv-k">Display</span>
+          <span class="kv-v">{{
+            status?.session?.virtual_display
+              ? `Isolated ${status.session.display_id ? `#${status.session.display_id}` : "(pending)"}${status.session.virtual_display_spec ? ` · ${status.session.virtual_display_spec}` : ""}`
+              : "Main Display #0"
+          }}</span>
+          <span class="kv-k">Server</span>
+          <span class="kv-v">scrcpy-server v{{ status?.session?.scrcpy_version ?? "5.2" }}</span>
           <span class="kv-k">ONNX Slot</span>
           <span class="kv-v">{{ status?.scanner_model_id ?? "joey-zhou/shield-onnx-bi" }}</span>
           <span class="kv-k">MCP Gateway</span>
-          <span class="kv-v">POST /mcp &amp; stdio (10 tools)</span>
+          <span class="kv-v">POST /mcp &amp; stdio (11 tools)</span>
         </div>
 
         <div class="device-controls">
@@ -775,7 +813,17 @@ onBeforeUnmount(() => {
       <div class="card" style="flex: 1; min-height: 180px">
         <div class="card-head">
           <span class="card-title">Live Audit Timeline</span>
-          <span class="pill">{{ auditEntries.length }}</span>
+          <div style="display: flex; align-items: center; gap: 6px">
+            <span class="pill">{{ auditEntries.length }}</span>
+            <button
+              type="button"
+              style="padding: 4px 8px; font-size: 11px"
+              :disabled="exportingAudit"
+              @click="exportAuditJson"
+            >
+              {{ exportingAudit ? "..." : "Export JSON" }}
+            </button>
+          </div>
         </div>
         <div class="audit-list">
           <div

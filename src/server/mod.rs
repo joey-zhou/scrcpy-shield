@@ -17,7 +17,9 @@ use tokio::sync::{broadcast, RwLock};
 use crate::adb::ui_tree::PrunedUiTree;
 use crate::cli::VERSION;
 use crate::mcp::{handle_jsonrpc_request, JsonRpcRequest};
-use crate::policy::approval::{ApprovalDecision, ApprovalEvent, ApprovalGate, PendingApprovalView};
+use crate::policy::approval::{
+    now_epoch_ms, ApprovalDecision, ApprovalEvent, ApprovalGate, PendingApprovalView,
+};
 use crate::policy::audit::{AuditEntry, AuditLog};
 use crate::policy::auth::BearerToken;
 use crate::policy::vault::{ProtectedAppVault, VaultState};
@@ -150,6 +152,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/mcp", post(handle_mcp_http))
         .route("/api/status", get(handle_status))
+        .route("/api/audit/export", get(handle_export_audit))
         .route("/api/devices", get(handle_list_devices))
         .route("/api/devices/switch", post(handle_switch_device))
         .route("/api/devices/connect", post(handle_connect_wireless))
@@ -245,6 +248,25 @@ async fn handle_status(State(state): State<AppState>, headers: HeaderMap) -> Res
         return resp;
     }
     Json(build_status_response(&state).await).into_response()
+}
+
+async fn handle_export_audit(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_http_auth(&state, &headers) {
+        return resp;
+    }
+    let entries = state.audit.recent().await;
+    let body = serde_json::json!({
+        "version": VERSION,
+        "exported_at_ms": now_epoch_ms(),
+        "count": entries.len(),
+        "entries": entries,
+    });
+    let mut resp = Json(body).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"scrcpy-shield-audit.json\""),
+    );
+    resp
 }
 
 async fn handle_list_devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -755,12 +777,7 @@ mod tests {
             approval_gate: ApprovalGate::new(Duration::from_secs(30)),
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            stream_config: StreamConfig {
-                codec: "h264".to_string(),
-                max_fps: 60,
-                max_size: 1280,
-                bit_rate: 4_000_000,
-            },
+            stream_config: StreamConfig::default(),
             scrcpy_server_override: None,
             auto_download_server: false,
             session: Arc::new(RwLock::new(None)),
@@ -834,6 +851,7 @@ mod tests {
 
         // Dangerous URI scheme rejected with 403 before touching device
         let blocked_uri = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
@@ -846,5 +864,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(blocked_uri.status(), StatusCode::FORBIDDEN);
+
+        // Audit export requires Bearer auth and returns downloadable JSON.
+        let export_unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/audit/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let export_ok = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/audit/export")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_ok.status(), StatusCode::OK);
+        assert!(export_ok
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("scrcpy-shield-audit.json")));
     }
 }

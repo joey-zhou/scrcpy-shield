@@ -2,13 +2,13 @@
 
 # scrcpy-shield
 
-**A `<2MB` (`1.7MB` measured), `#![forbid(unsafe_code)]` Rust security firewall, MCP gateway, and zero-install 60fps browser WebCodecs HUD for AI agents controlling real Android devices over `scrcpy`.**
+**Background Virtual Display Mode (`scrcpy v5.2`) — Isolate AI agents inside a dedicated hidden Android virtual display inside a `<2MB` (`1.8MB` measured), `#![forbid(unsafe_code)]` Rust security firewall, MCP gateway, and 60fps browser WebCodecs HUD.**
 
 [![Crates.io](https://img.shields.io/crates/v/scrcpy-shield.svg)](https://crates.io/crates/scrcpy-shield)
 [![CI](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/joey-zhou/scrcpy-shield/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/joey-zhou/scrcpy-shield?color=0F766E)](https://github.com/joey-zhou/scrcpy-shield/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B%20%7C%20forbid(unsafe__code)-DEA584.svg)](https://www.rust-lang.org/)
-[![Binary Size](https://img.shields.io/badge/Binary-1.7MB%20Single%20File-brightgreen.svg)](#quick-start)
+[![Binary Size](https://img.shields.io/badge/Binary-1.8MB%20Single%20File-brightgreen.svg)](#quick-start)
 [![Security](https://img.shields.io/badge/Default-127.0.0.1%20%2B%20Bearer-DC244C.svg)](#security-firewall)
 [![Twin](https://img.shields.io/badge/PC%20Twin-hookwall-2563EB.svg)](https://github.com/joey-zhou/hookwall)
 [![Glama MCP Server](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield/badges/score.svg)](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield)
@@ -22,6 +22,8 @@ English | [简体中文](./README_CN.md)
 ---
 
 > **Community Tool Notice**: `scrcpy-shield` is an **independent open-source security gateway and browser HUD** built to interoperate with [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) and Model Context Protocol (MCP) mobile agent workflows (not affiliated with or endorsed by Genymobile).
+
+> **What's New in `v0.3.0` — Background Virtual Display Mode (`scrcpy v5.2`)**: Run AI agents off your physical main screen inside a disposable virtual display (`--virtual-display 1080x1920/240 --start-app com.example.app`, optional `--vd-desktop-mode`, `vd_destroy_content=true`)—never stealing focus or leaking personal notifications. Includes verified `scrcpy-server-v5.2` (with legacy `v3.1` fallback), the 11th MCP tool `launch_isolated_app`, `scrcpy-shield pair <host:port> <code>`, the HUD **Virtual Display Isolated** badge, and one-click Audit JSON export.
 
 ## Live Demo: 60fps WebCodecs HUD, Red-Crosshair Approval & Protected App Vault
 
@@ -38,19 +40,20 @@ Connecting AI coding and automation agents (**Claude Code, Cursor, OpenCode, Cod
 3. **Slow Polling & Token Burn**: Repeated `adb shell screencap` loops (~500–800ms per frame) lag behind real-time UI state and burn excessive vision tokens.
 4. **Windows & Cross-Platform Friction**: Heavy Node/Python/Electron stacks frequently break on Windows USB ADB setups and offer no live visual HUD showing *where* the agent is about to tap.
 
-`scrcpy-shield` solves all four inside a **single ~`1.7MB` Rust binary (`#![forbid(unsafe_code)]`)** with an **embedded zero-install Vue 3 + WebCodecs 60fps browser HUD**—reusing upstream `scrcpy-server` v3.1 binary streams while enforcing a deterministic, fail-closed security firewall between AI agents and your physical phone.
+`scrcpy-shield` solves all four inside a **single ~`1.8MB` Rust binary (`#![forbid(unsafe_code)]`)** with an **embedded zero-install Vue 3 + WebCodecs 60fps browser HUD**—reusing upstream `scrcpy-server` v5.2 binary streams (with verified `v3.1` fallback) while enforcing a deterministic, fail-closed security firewall between AI agents and your physical phone.
 
 ### Comparison vs. Raw ADB / Generic Mobile MCP Bridges
 
 | Dimension | Raw ADB / Generic Mobile MCP | `scrcpy-shield` |
 |---|---|---|
+| **Background Virtual Display Mode** | Hijacks main screen & exposes notifications | **Isolated `scrcpy v5.2` virtual display (`--virtual-display` + `--start-app` + `vd_destroy_content=true`, optional `--vd-desktop-mode`)** |
 | **Network Exposure** | Often binds open ports without auth | **Forced `127.0.0.1` loopback default + mandatory 32-byte Bearer Token** |
 | **Sensitive Apps (Bank / 2FA / Pay)** | Full pixels sent to cloud LLMs | **Protected App Vault (44 default rules): fail-closed blackout + hard tap block** |
 | **Destructive Actions** | Executes blindly immediately | **Live Red-Crosshair Browser Approval (`Space` Allow / `Esc` Deny / 30s auto-DENY)** |
 | **On-Screen Prompt Injection** | Unchecked UI text fed to LLM | **Always-on `<1ms` Unicode/override redaction + optional local ONNX sidecar (`joey-zhou/shield-onnx-bi`)** |
 | **Video & Control Latency** | Slow `adb screencap` (~500–800ms) | **Native `scrcpy-server` H.264/H.265 passthrough (60fps WebCodecs, zero custom APK)** |
 | **Vision Token Efficiency** | Full screenshots every turn | **Pruned numbered Accessibility Tree (`-68%` to `-85%` noise) + on-demand `screenshot_crop`** |
-| **Deployment & OS Support** | Node/Python/Electron heavy trees | **Single `~1.7MB` static Rust binary (Windows / macOS / Linux native)** |
+| **Deployment & OS Support** | Node/Python/Electron heavy trees | **Single `~1.8MB` static Rust binary (Windows / macOS / Linux native)** |
 
 ---
 
@@ -62,11 +65,11 @@ flowchart LR
         CC["Claude Code / Cursor / OpenCode"]
     end
 
-    subgraph Shield["scrcpy-shield (~1.7MB Rust Binary, 127.0.0.1 + Bearer)"]
-        MCP["MCP Gateway (stdio & POST /mcp)\n10 Tools: Multi-Device + Pruned UI-Tree + Cropped PNG"]
+    subgraph Shield["scrcpy-shield (~1.8MB Rust Binary, 127.0.0.1 + Bearer)"]
+        MCP["MCP Gateway (stdio & POST /mcp)\n11 Tools: Virtual Display + Multi-Device + Pruned UI-Tree"]
         POL["Fail-Closed Policy Engine\nProtected App Vault + Red-Crosshair Gate + URI Guard"]
         SCAN["On-Screen Injection Guard\nDeterministic (<1ms) + Optional Local ONNX Sidecar"]
-        PASS["scrcpy-server v3.1 Passthrough\nH.264/H.265 NALU + Binary Control"]
+        PASS["scrcpy-server v5.2 Passthrough (v3.1 fallback)\nH.264/H.265 NALU + Virtual Display + Binary Control"]
     end
 
     subgraph Human["Zero-Install Browser HUD (http://127.0.0.1:7788)"]
@@ -130,19 +133,30 @@ scrcpy-shield demo-scan
 scrcpy-shield init-policy
 ```
 
-### 3. Verify Device & Fetch Pinned `scrcpy-server` (SHA-256 Verified)
+### 3. Pair (Optional Wireless Debugging), Verify Device & Fetch Pinned `scrcpy-server v5.2`
 
 ```bash
+# Android 11+ wireless debugging pairing (strictly validates host:port & 6-digit code)
+scrcpy-shield pair 192.168.1.50:37099 123456
+
+# Check ADB, policy.toml, and download SHA-256 verified scrcpy-server-v5.2 (v3.1 fallback supported)
 scrcpy-shield doctor --download
 ```
 
-### 4. Launch Live 60fps Browser HUD + Authenticated HTTP MCP (`/mcp`)
+### 4. Launch Background Virtual Display Mode (Recommended) or Main Mirror + HUD
 
 ```bash
+# Background Virtual Display Mode: isolate the AI agent from your main screen & notifications
+scrcpy-shield serve --virtual-display 1080x1920/240 --start-app com.example.app
+
+# Optional Android 17 desktop mode on virtual display (scrcpy v5.2)
+scrcpy-shield serve --virtual-display 1920x1080/240 --start-app com.example.app --vd-desktop-mode
+
+# Standard main display mirror
 scrcpy-shield serve
 ```
 
-Open the printed `HUD URL` (`http://127.0.0.1:7788/#token=...`) in Chrome or Edge. The token is stripped from the address bar immediately after authentication. Use the **Security & Device** card to live-switch between multiple USB/Wi-Fi ADB devices or connect a new wireless ADB endpoint (`host:port`).
+Open the printed `HUD URL` (`http://127.0.0.1:7788/#token=...`) in Chrome or Edge. The token is stripped from the address bar immediately after authentication. Virtual display sessions display a **Virtual Display Isolated** badge, and the **Live Audit Timeline** includes one-click **Export JSON** download. Use the **Security & Device** card to live-switch between multiple USB/Wi-Fi ADB devices or connect a new wireless ADB endpoint (`host:port`).
 
 ### 5. Connect Claude Code / Cursor / OpenCode via MCP
 
@@ -169,14 +183,15 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 
 ---
 
-## MCP Tool Reference (10 Tools)
+## MCP Tool Reference (11 Tools)
 
 | Tool | Purpose | Security Enforcement |
 |---|---|---|
 | `list_devices` | List ADB Android devices & active session | Loopback + Bearer auth |
 | `select_device` | Switch active `scrcpy` session to another USB/Wi-Fi ADB serial (or connect `host:port` first) | Strict `host:port` validation + clean session handoff + live HUD re-sync |
-| `get_ui_tree` | Pruned numbered accessibility tree `[1] Label (x,y,w,h)` + HUD green box overlay | Fail-closed Vault block + `<1ms`/ONNX injection redaction |
-| `screenshot_crop` | On-demand cropped PNG by `node_id` or `(x,y,w,h)` | Fail-closed: returns blank black placeholder PNG when Vault active |
+| `launch_isolated_app` | Launch an app inside a background virtual display (`new_display`, `vd_destroy_content=true`, optional `--vd-desktop-mode`) | Strict package/spec validation + Vault pre-check + isolated `display_id` scoping |
+| `get_ui_tree` | Pruned numbered accessibility tree `[1] Label (x,y,w,h)` + HUD green box overlay | Fail-closed Vault block + `<1ms`/ONNX redaction + display-isolation guard (never leaks Display 0) |
+| `screenshot_crop` | On-demand cropped PNG by `node_id` or `(x,y,w,h)` | Display-scoped `screencap -d` in virtual display mode + blank placeholder when Vault active |
 | `tap_node` | Tap numbered UI node by `node_id` | Live Vault + Red-Crosshair Approval Gate + Post-approval TOCTOU re-check |
 | `tap_xy` | Tap raw video coordinates `(x, y)` | Always requires Red-Crosshair Approval (`Space` Allow / `Esc` Deny / 30s DENY) |
 | `swipe` | Smooth interpolated touch swipe (`x1, y1, x2, y2, duration_ms`) | Live Vault check |
@@ -208,7 +223,7 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 ## MCP Registries & Inspector
 
 - **Official MCP Registry**: `io.github.joey-zhou/scrcpy-shield` (OCI container `ghcr.io/joey-zhou/scrcpy-shield`)
-- **Glama MCP Servers Directory**: Browse [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield) on [Glama MCP Servers](https://glama.ai/mcp/servers) to inspect its 10 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
+- **Glama MCP Servers Directory**: Browse [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield) on [Glama MCP Servers](https://glama.ai/mcp/servers) to inspect its 11 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 

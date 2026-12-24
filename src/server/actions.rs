@@ -5,16 +5,19 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::adb::client::{AdbClient, AdbDevice};
+use crate::adb::client::{
+    validate_android_package_name, validate_virtual_display_spec, AdbClient, AdbDevice,
+};
 use crate::adb::screenshot::{
     crop_and_resize_png, encode_vault_blank_png, CropRegion, CroppedImage,
 };
 use crate::adb::server_jar::resolve_server_jar;
-use crate::adb::ui_tree::{parse_and_prune_ui_tree, PrunedUiTree};
+use crate::adb::ui_tree::{parse_and_prune_ui_tree_scoped, PrunedUiTree};
+use crate::cli::DEFAULT_VIRTUAL_DISPLAY_SPEC;
 use crate::policy::approval::{ActionTarget, ApprovalOutcome, RiskVerdict};
 use crate::policy::audit::AuditSeverity;
 use crate::policy::uri::validate_open_url;
-use crate::policy::vault::VaultState;
+use crate::policy::vault::{ForegroundApp, VaultState};
 use crate::scanner::escalate_onnx_sidecar;
 use crate::scrcpy::session::{ScrcpySession, SessionStatus};
 use crate::server::AppState;
@@ -74,6 +77,14 @@ pub struct ScreenshotCropParams {
     pub region: Option<CropRegion>,
     pub padding: u32,
     pub max_dim: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchIsolatedAppParams {
+    pub package: String,
+    pub virtual_display: Option<String>,
+    pub vd_desktop_mode: Option<bool>,
+    pub force_stop: bool,
 }
 
 impl AppState {
@@ -215,6 +226,7 @@ impl AppState {
             adb,
             device,
             &server_jar.path,
+            server_jar.version,
             self.stream_config.clone(),
             self.vault.clone(),
             self.audit.clone(),
@@ -239,6 +251,146 @@ impl AppState {
         Ok(status)
     }
 
+    pub async fn action_launch_isolated_app(
+        &self,
+        source: &str,
+        params: LaunchIsolatedAppParams,
+    ) -> Result<SessionStatus, ActionError> {
+        let pkg = validate_android_package_name(&params.package)
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "INVALID_PACKAGE", e))?;
+
+        let raw_spec = params
+            .virtual_display
+            .as_deref()
+            .or(self.stream_config.virtual_display.as_deref())
+            .unwrap_or(DEFAULT_VIRTUAL_DISPLAY_SPEC);
+        let spec = validate_virtual_display_spec(raw_spec)
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "INVALID_VIRTUAL_DISPLAY", e))?;
+        let desktop_mode = params
+            .vd_desktop_mode
+            .unwrap_or(self.stream_config.vd_desktop_mode);
+
+        // Fail-closed: refuse to spin up or target a protected banking/payment/2FA/settings package.
+        let eval = self.vault.evaluate(Some(&ForegroundApp {
+            package: pkg.clone(),
+            activity: None,
+        }));
+        if eval.blocked {
+            let rule = eval.matched_rule.as_deref().unwrap_or("fail-closed");
+            self.audit
+                .record(
+                    AuditSeverity::Block,
+                    "vault",
+                    format!(
+                        "[{source}] Blocked launch_isolated_app for protected '{pkg}' ({rule})"
+                    ),
+                )
+                .await;
+            return Err(ActionError {
+                status: StatusCode::FORBIDDEN,
+                code: "PROTECTED_APP_ACTIVE",
+                message: format!(
+                    "cannot launch protected package '{pkg}' inside isolated virtual display (rule: '{rule}')"
+                ),
+                vault: Some(Box::new(eval)),
+            });
+        }
+
+        // Reuse the running isolated session if spec & desktop mode already match.
+        if let Some(active) = self.active_session().await {
+            if active.is_virtual_display()
+                && active.virtual_display_spec() == Some(spec.as_str())
+                && active.vd_desktop_mode() == desktop_mode
+            {
+                active
+                    .start_app(&pkg, params.force_stop)
+                    .await
+                    .map_err(|e| {
+                        ActionError::new(StatusCode::BAD_GATEWAY, "START_APP_FAILED", e)
+                    })?;
+                let status = active.status().await;
+                self.audit
+                    .record(
+                        AuditSeverity::Info,
+                        "virtual_display",
+                        format!(
+                            "[{source}] Launched isolated app '{pkg}' on existing virtual display {}",
+                            status
+                                .display_id
+                                .map_or_else(|| "pending".to_string(), |d| format!("#{d}"))
+                        ),
+                    )
+                    .await;
+                let _ = self.session_events.send(status.serial.clone());
+                return Ok(status);
+            }
+        }
+
+        let (adb, requested_serial) = match self.active_session().await {
+            Some(s) => (s.adb().clone(), Some(s.serial().to_string())),
+            None => (
+                AdbClient::discover().map_err(|e| {
+                    ActionError::new(StatusCode::SERVICE_UNAVAILABLE, "ADB_UNAVAILABLE", e)
+                })?,
+                None,
+            ),
+        };
+        let device = adb
+            .resolve_device(requested_serial.as_deref())
+            .await
+            .map_err(|e| ActionError::new(StatusCode::BAD_REQUEST, "DEVICE_UNAVAILABLE", e))?;
+        let server_jar = resolve_server_jar(
+            self.scrcpy_server_override.as_deref(),
+            self.auto_download_server,
+        )
+        .await
+        .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SERVER_JAR_ERROR", e))?;
+
+        let prev = {
+            let mut guard = self.session.write().await;
+            guard.take()
+        };
+        if let Some(old) = prev {
+            old.shutdown().await;
+        }
+        *self.latest_ui_tree.write().await = None;
+        let _ = self.ui_tree_events.send(None);
+
+        let mut isolated_cfg = self.stream_config.clone();
+        isolated_cfg.virtual_display = Some(spec.clone());
+        isolated_cfg.start_app = Some(pkg.clone());
+        isolated_cfg.start_app_force_stop = params.force_stop;
+        isolated_cfg.vd_desktop_mode = desktop_mode;
+
+        let new_session = ScrcpySession::start(
+            adb,
+            device,
+            &server_jar.path,
+            server_jar.version,
+            isolated_cfg,
+            self.vault.clone(),
+            self.audit.clone(),
+        )
+        .await
+        .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SESSION_START_FAILED", e))?;
+
+        let status = new_session.status().await;
+        *self.session.write().await = Some(new_session);
+        let _ = self.session_events.send(status.serial.clone());
+        self.audit
+            .record(
+                AuditSeverity::Info,
+                "virtual_display",
+                format!(
+                    "[{source}] Started isolated virtual display {spec} (id={:?}, desktop_mode={desktop_mode}) for '{pkg}'",
+                    status.display_id
+                ),
+            )
+            .await;
+
+        Ok(status)
+    }
+
     pub async fn action_get_ui_tree(&self, source: &str) -> Result<PrunedUiTree, ActionError> {
         let session = self.require_session().await?;
         if let Err(err) = self
@@ -250,6 +402,39 @@ impl AppState {
             return Err(err);
         }
 
+        // Stock `uiautomator dump` reads only the globally focused display. Refuse to leak Display 0
+        // when running in isolated virtual display mode.
+        let expected_pkg = if session.is_virtual_display() {
+            let Some(did) = session.display_id() else {
+                return Err(ActionError::new(
+                    StatusCode::FORBIDDEN,
+                    "VIRTUAL_DISPLAY_UNRESOLVED",
+                    "virtual display ID is not resolved yet; failing closed to protect Display 0",
+                ));
+            };
+            let focused_display = session.adb().top_focused_display_id(session.serial()).await;
+            if focused_display != Some(did) {
+                return Err(ActionError::new(
+                    StatusCode::CONFLICT,
+                    "VIRTUAL_DISPLAY_UI_ISOLATION_UNAVAILABLE",
+                    format!(
+                        "Android `uiautomator dump` reads the globally focused display ({focused_display:?}) rather than virtual display {did}; refusing to leak primary Display 0. Use `screenshot_crop` scoped to display {did}."
+                    ),
+                ));
+            }
+            let vault_now = session.verify_vault_live(&self.vault).await;
+            if vault_now.blocked {
+                return Err(ActionError::new(
+                    StatusCode::FORBIDDEN,
+                    "PROTECTED_APP_ACTIVE",
+                    "virtual display foreground became protected or unknown before UI dump",
+                ));
+            }
+            vault_now.foreground_package
+        } else {
+            None
+        };
+
         let xml = session
             .adb()
             .dump_ui_hierarchy_xml(session.serial())
@@ -257,11 +442,29 @@ impl AppState {
             .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "UI_DUMP_FAILED", e))?;
 
         let (w, h) = session.video_dimensions().await;
-        let mut pruned =
-            parse_and_prune_ui_tree(&xml, w, h, &self.approval_gate, self.scanner.as_ref())
-                .map_err(|e| {
-                    ActionError::new(StatusCode::INTERNAL_SERVER_ERROR, "UI_PARSE_FAILED", e)
-                })?;
+        let mut pruned = parse_and_prune_ui_tree_scoped(
+            &xml,
+            w,
+            h,
+            &self.approval_gate,
+            self.scanner.as_ref(),
+            expected_pkg.as_deref(),
+        )
+        .map_err(|e| {
+            ActionError::new(
+                if expected_pkg.is_some() {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                },
+                if expected_pkg.is_some() {
+                    "VIRTUAL_DISPLAY_UI_MISMATCH"
+                } else {
+                    "UI_PARSE_FAILED"
+                },
+                e,
+            )
+        })?;
 
         if pruned.injection_scan.safe && self.scanner.sidecar_config().is_some() {
             pruned.injection_scan = escalate_onnx_sidecar(
@@ -346,7 +549,7 @@ impl AppState {
 
         let raw_png = session
             .adb()
-            .screencap_png(session.serial())
+            .screencap_png_on_display(session.serial(), session.display_id(), session.vd_name())
             .await
             .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "SCREENCAP_FAILED", e))?;
 
@@ -610,7 +813,14 @@ impl AppState {
             .await?;
         session
             .adb()
-            .open_url(session.serial(), &validated)
+            .open_url_on_display(
+                session.serial(),
+                &validated,
+                session
+                    .is_virtual_display()
+                    .then(|| session.display_id())
+                    .flatten(),
+            )
             .await
             .map_err(|e| ActionError::new(StatusCode::BAD_GATEWAY, "OPEN_URL_FAILED", e))?;
         self.audit

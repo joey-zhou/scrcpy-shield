@@ -1,24 +1,37 @@
 use serde::Serialize;
 
+use crate::adb::client::validate_android_package_name;
+use crate::adb::server_jar::ScrcpyProtocolVersion;
+
 pub const CODEC_ID_H264: u32 = 0x68_32_36_34; // "h264"
 pub const CODEC_ID_H265: u32 = 0x68_32_36_35; // "h265"
 pub const CODEC_ID_AV1: u32 = 0x00_61_76_31; // "\0av1"
 
-/// Top two bits of scrcpy v3.1 `pts_and_flags` encode config (bit 63) and keyframe (bit 62).
+/// Legacy scrcpy v3.1 frame header bits (config=bit 63, keyframe=bit 62).
 pub const PACKET_FLAG_CONFIG: u64 = 1u64 << 63;
 pub const PACKET_FLAG_KEY_FRAME: u64 = 1u64 << 62;
 pub const PACKET_PTS_MASK: u64 = !(PACKET_FLAG_CONFIG | PACKET_FLAG_KEY_FRAME);
+
+/// scrcpy v5.2 shifted frame header bits to reserve bit 63 for dynamic session meta packets.
+pub const V5_PACKET_FLAG_SESSION: u64 = 1u64 << 63;
+pub const V5_PACKET_FLAG_CONFIG: u64 = 1u64 << 62;
+pub const V5_PACKET_FLAG_KEY_FRAME: u64 = 1u64 << 61;
+pub const V5_PACKET_PTS_MASK: u64 =
+    !(V5_PACKET_FLAG_SESSION | V5_PACKET_FLAG_CONFIG | V5_PACKET_FLAG_KEY_FRAME);
+
 pub const MAX_VIDEO_PACKET_BYTES: u32 = 16 * 1024 * 1024;
 
-// scrcpy v3.1 control message type IDs (ControlMessage.java).
+// scrcpy v3.1 / v5.2 shared control message type IDs (ControlMessage.java).
 pub const MSG_TYPE_INJECT_KEYCODE: u8 = 0;
 pub const MSG_TYPE_INJECT_TEXT: u8 = 1;
 pub const MSG_TYPE_INJECT_TOUCH_EVENT: u8 = 2;
 pub const MSG_TYPE_BACK_OR_SCREEN_ON: u8 = 4;
 pub const MSG_TYPE_SET_DISPLAY_POWER: u8 = 10;
+pub const MSG_TYPE_START_APP: u8 = 16;
 pub const MSG_TYPE_RESET_VIDEO: u8 = 17;
 
 pub const INJECT_TEXT_MAX_BYTES: usize = 300;
+pub const START_APP_MAX_BYTES: usize = 255;
 
 // Android MotionEvent / KeyEvent actions.
 pub const ACTION_DOWN: u8 = 0;
@@ -87,11 +100,28 @@ pub struct VideoPacketHeader {
     pub packet_size: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedStreamPacket {
+    Session {
+        width: u32,
+        height: u32,
+        is_client_resize: bool,
+    },
+    Frame(VideoPacketHeader),
+}
+
 pub fn parse_device_name(raw: &[u8; 64]) -> String {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     String::from_utf8_lossy(&raw[..end]).trim().to_string()
 }
 
+/// Parses scrcpy v5.2 initial 4-byte video stream codec header.
+pub fn parse_video_codec_header(raw: &[u8; 4]) -> Result<VideoCodec, String> {
+    let codec_id = u32::from_be_bytes(*raw);
+    VideoCodec::from_id(codec_id)
+}
+
+/// Parses legacy scrcpy v3.1 12-byte `[codec_id][width][height]` video header.
 pub fn parse_video_header(raw: &[u8; 12]) -> Result<(VideoCodec, u32, u32), String> {
     let codec_id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
     let width = u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
@@ -101,6 +131,56 @@ pub fn parse_video_header(raw: &[u8; 12]) -> Result<(VideoCodec, u32, u32), Stri
         return Err(format!("invalid scrcpy video dimensions: {width}x{height}"));
     }
     Ok((codec, width, height))
+}
+
+/// Parses a 12-byte packet header for either scrcpy v5.2 (session meta + shifted flags) or v3.1.
+pub fn parse_stream_packet_header(
+    raw: &[u8; 12],
+    version: ScrcpyProtocolVersion,
+) -> Result<ParsedStreamPacket, String> {
+    match version {
+        ScrcpyProtocolVersion::V3_1 => parse_frame_header(raw).map(ParsedStreamPacket::Frame),
+        ScrcpyProtocolVersion::V5_2 => {
+            let pts_and_flags = u64::from_be_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]);
+            if (pts_and_flags & V5_PACKET_FLAG_SESSION) != 0 {
+                let flags = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                let width = u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
+                let height = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+                if width == 0 || height == 0 || width > 16384 || height > 16384 {
+                    return Err(format!(
+                        "invalid scrcpy v5.2 session dimensions: {width}x{height}"
+                    ));
+                }
+                return Ok(ParsedStreamPacket::Session {
+                    width,
+                    height,
+                    is_client_resize: (flags & 1) != 0,
+                });
+            }
+
+            let packet_size = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+            if packet_size > MAX_VIDEO_PACKET_BYTES {
+                return Err(format!(
+                    "video packet size {packet_size} exceeds safety cap {MAX_VIDEO_PACKET_BYTES}"
+                ));
+            }
+            let is_config = (pts_and_flags & V5_PACKET_FLAG_CONFIG) != 0;
+            let is_key_frame = (pts_and_flags & V5_PACKET_FLAG_KEY_FRAME) != 0;
+            let pts_us = if is_config {
+                0
+            } else {
+                pts_and_flags & V5_PACKET_PTS_MASK
+            };
+            Ok(ParsedStreamPacket::Frame(VideoPacketHeader {
+                pts_us,
+                is_config,
+                is_key_frame,
+                packet_size,
+            }))
+        }
+    }
 }
 
 pub fn parse_frame_header(raw: &[u8; 12]) -> Result<VideoPacketHeader, String> {
@@ -159,7 +239,7 @@ pub fn encode_ws_vault_blank_frame() -> Vec<u8> {
     vec![WS_FRAME_VAULT_BLANK]
 }
 
-/// Encodes a 32-byte scrcpy v3.1 `TYPE_INJECT_TOUCH_EVENT` control message.
+/// Encodes a 32-byte scrcpy `TYPE_INJECT_TOUCH_EVENT` control message.
 pub fn encode_inject_touch(
     action: u8,
     pointer_id: u64,
@@ -182,7 +262,7 @@ pub fn encode_inject_touch(
     buf
 }
 
-/// Encodes a 14-byte scrcpy v3.1 `TYPE_INJECT_KEYCODE` control message.
+/// Encodes a 14-byte scrcpy `TYPE_INJECT_KEYCODE` control message.
 pub fn encode_inject_keycode(action: u8, keycode: i32, repeat: i32, meta_state: i32) -> [u8; 14] {
     let mut buf = [0u8; 14];
     buf[0] = MSG_TYPE_INJECT_KEYCODE;
@@ -193,7 +273,7 @@ pub fn encode_inject_keycode(action: u8, keycode: i32, repeat: i32, meta_state: 
     buf
 }
 
-/// Encodes a scrcpy v3.1 `TYPE_INJECT_TEXT` message (UTF-8 payload capped at 300 bytes).
+/// Encodes a scrcpy `TYPE_INJECT_TEXT` message (UTF-8 payload capped at 300 bytes).
 pub fn encode_inject_text(text: &str) -> Result<Vec<u8>, String> {
     let bytes = text.as_bytes();
     if bytes.is_empty() {
@@ -208,6 +288,28 @@ pub fn encode_inject_text(text: &str) -> Result<Vec<u8>, String> {
     let mut buf = Vec::with_capacity(5 + bytes.len());
     buf.push(MSG_TYPE_INJECT_TEXT);
     buf.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    buf.extend_from_slice(bytes);
+    Ok(buf)
+}
+
+/// Encodes a scrcpy `TYPE_START_APP` packet (1-byte length prefix per ControlMessageReader.parseStartApp).
+pub fn encode_start_app(package: &str, force_stop: bool) -> Result<Vec<u8>, String> {
+    let validated = validate_android_package_name(package)?;
+    let wire = if force_stop {
+        format!("+{validated}")
+    } else {
+        validated
+    };
+    let bytes = wire.as_bytes();
+    if bytes.len() > START_APP_MAX_BYTES {
+        return Err(format!(
+            "package spec length {} exceeds scrcpy TYPE_START_APP limit ({START_APP_MAX_BYTES} bytes)",
+            bytes.len()
+        ));
+    }
+    let mut buf = Vec::with_capacity(2 + bytes.len());
+    buf.push(MSG_TYPE_START_APP);
+    buf.push(bytes.len() as u8);
     buf.extend_from_slice(bytes);
     Ok(buf)
 }
