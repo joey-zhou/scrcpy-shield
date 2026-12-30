@@ -50,7 +50,7 @@
 | **网络暴露面** | 常裸绑公网/局域网端口且无鉴权 | **默认强锁 `127.0.0.1` 环回 + 强制 32 字节随机 Bearer Token** |
 | **银行 / 支付 / 2FA / 设置** | 原图直接发给云端大模型 | **敏感 App 保险箱（内置 44 条规则）：Fail-Closed 黑屏占位 + 硬拒所有点击** |
 | **高危破坏性操作** | 不经确认直接盲点 | **浏览器 60fps 画面弹出红十字准星悬停审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒）** |
-| **屏幕提示词注入防护** | 无检查直接喂给 LLM | **内置 `<1ms` 隐形 Unicode/指令覆写脱敏 + 可选本地环回 ONNX 侧车（`joey-zhou/shield-onnx-bi`）** |
+| **屏幕提示词注入防护** | 无检查直接喂给 LLM | **内置 `<1ms` 隐形 Unicode/指令覆写脱敏 + 可选本地环回 ONNX 侧车（`zzq980308/shield-onnx-bi`）** |
 | **画面与操控延迟** | `adb screencap` 约 500–800ms | **原生 `scrcpy-server` H.264/H.265 零重编码透传（60fps WebCodecs 硬解）** |
 | **视觉 Token 消耗** | 每轮传整张全屏截图 | **压缩编号无障碍树（过滤 68%–85% 空容器噪声）+ 按需局部裁图 `screenshot_crop`** |
 | **分发与跨平台** | 依赖重型 Node/Python/Electron | **约 `1.8MB` 单文件（Windows / macOS / Linux 原生运行）** |
@@ -170,7 +170,7 @@ scrcpy-shield serve
 - **环回强锁 + 32 字节随机 Bearer Token**：未传 `--allow-lan` 严禁绑定 `0.0.0.0` 或局域网 IP；所有 `/api/*`、`/mcp`、`/ws/*` 均做恒定时间 Token 校验。
 - **Fail-Closed 敏感 App 保险箱**：持续监控实时显示层焦点（`dumpsys window displays`，自动规避历史 `LAST ANR` 残影），内置 44 条银行/支付宝/微信支付 Activity/2FA/密码管理/系统设置/权限弹窗规则，且未知前台包名一律按阻断处理；支持 `--protect <pkg>` 追加规则。
 - **红十字准星人工审批**：命中高危关键词或 `--approve-pattern <REGEX>` 时挂起 MCP 调用并在 60fps 画面对应坐标弹出红十字准星与倒计时进度条，按 `Space` 放行一次、按 `Esc` 或超时一律 `DENY`。
-- **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，内置零手机依赖的 `scrcpy-shield demo-scan` 演示靶场（[examples/demo-screen-injection](./examples/demo-screen-injection/)），并附带开箱即用的本地环回 ONNX 侧车脚本（[examples/shield_sidecar.py](./examples/shield_sidecar.py)，对接 [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
+- **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，内置零手机依赖的 `scrcpy-shield demo-scan` 演示靶场（[examples/demo-screen-injection](./examples/demo-screen-injection/)），并附带开箱即用的本地环回 ONNX 侧车脚本（[examples/shield_sidecar.py](./examples/shield_sidecar.py)，对接 [`zzq980308/shield-onnx-bi`](https://huggingface.co/zzq980308/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
 - **持久化策略文件（`~/.scrcpy-shield/policy.toml`）**：执行 `scrcpy-shield init-policy` 一次生成，自动在 `serve`、`mcp`、`doctor` 间复用自定义受保护包名、审批正则、超时与 ONNX 侧车配置。
 - **Official MCP Registry**：`io.github.joey-zhou/scrcpy-shield`（配套 OCI 镜像 `ghcr.io/joey-zhou/scrcpy-shield`）。
 

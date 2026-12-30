@@ -718,7 +718,7 @@ onBeforeUnmount(() => {
           <span class="kv-k">Server</span>
           <span class="kv-v">scrcpy-server v{{ status?.session?.scrcpy_version ?? "5.2" }}</span>
           <span class="kv-k">ONNX Slot</span>
-          <span class="kv-v">{{ status?.scanner_model_id ?? "joey-zhou/shield-onnx-bi" }}</span>
+          <span class="kv-v">{{ status?.scanner_model_id ?? "zzq980308/shield-onnx-bi" }}</span>
           <span class="kv-k">MCP Gateway</span>
           <span class="kv-v">POST /mcp &amp; stdio (11 tools)</span>
         </div>

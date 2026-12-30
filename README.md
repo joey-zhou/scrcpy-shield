@@ -50,7 +50,7 @@ Connecting AI coding and automation agents (**Claude Code, Cursor, OpenCode, Cod
 | **Network Exposure** | Often binds open ports without auth | **Forced `127.0.0.1` loopback default + mandatory 32-byte Bearer Token** |
 | **Sensitive Apps (Bank / 2FA / Pay)** | Full pixels sent to cloud LLMs | **Protected App Vault (44 default rules): fail-closed blackout + hard tap block** |
 | **Destructive Actions** | Executes blindly immediately | **Live Red-Crosshair Browser Approval (`Space` Allow / `Esc` Deny / 30s auto-DENY)** |
-| **On-Screen Prompt Injection** | Unchecked UI text fed to LLM | **Always-on `<1ms` Unicode/override redaction + optional local ONNX sidecar (`joey-zhou/shield-onnx-bi`)** |
+| **On-Screen Prompt Injection** | Unchecked UI text fed to LLM | **Always-on `<1ms` Unicode/override redaction + optional local ONNX sidecar (`zzq980308/shield-onnx-bi`)** |
 | **Video & Control Latency** | Slow `adb screencap` (~500–800ms) | **Native `scrcpy-server` H.264/H.265 passthrough (60fps WebCodecs, zero custom APK)** |
 | **Vision Token Efficiency** | Full screenshots every turn | **Pruned numbered Accessibility Tree (`-68%` to `-85%` noise) + on-demand `screenshot_crop`** |
 | **Deployment & OS Support** | Node/Python/Electron heavy trees | **Single `~1.8MB` static Rust binary (Windows / macOS / Linux native)** |
@@ -206,7 +206,7 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 - **Forced Loopback + 32-Byte Bearer Token**: Refuses `0.0.0.0` or LAN addresses without explicit `--allow-lan`; constant-time token verification protects all `/api/*`, `/mcp`, and `/ws/*` endpoints.
 - **Fail-Closed Protected App Vault (44 Built-In Rules)**: Continuously monitors live active display focus (`dumpsys window displays`, ignoring stale `LAST ANR` snapshots). Banking, Alipay, WeChat Pay activities, 2FA authenticators, password managers, System Settings, permission dialogs, and unknown foreground states instantaneously blank the stream and hard-block all control calls. Add custom prefixes via `--protect <pkg>`.
 - **Red-Crosshair Human-in-the-Loop Gate**: Sensitive labels/IDs (or custom `--approve-pattern <REGEX>`) suspend MCP calls and flash a red crosshair + countdown bar on the 60fps HUD. `Space` allows once; `Esc`, channel drop, or timeout always resolves as `DENY`.
-- **On-Screen Prompt-Injection Guard**: Strips invisible Unicode Tag/BiDi smuggling and override phrases in `<1ms`, with an offline `scrcpy-shield demo-scan` playground ([examples/demo-screen-injection](./examples/demo-screen-injection/)) and a ready-to-run loopback-only ONNX sidecar ([examples/shield_sidecar.py](./examples/shield_sidecar.py) serving [`joey-zhou/shield-onnx-bi`](https://huggingface.co/joey-zhou/shield-onnx-bi)).
+- **On-Screen Prompt-Injection Guard**: Strips invisible Unicode Tag/BiDi smuggling and override phrases in `<1ms`, with an offline `scrcpy-shield demo-scan` playground ([examples/demo-screen-injection](./examples/demo-screen-injection/)) and a ready-to-run loopback-only ONNX sidecar ([examples/shield_sidecar.py](./examples/shield_sidecar.py) serving [`zzq980308/shield-onnx-bi`](https://huggingface.co/zzq980308/shield-onnx-bi)).
 - **Persistent Policy Config (`~/.scrcpy-shield/policy.toml`)**: Run `scrcpy-shield init-policy` once to persist extra protected packages, approval regexes, approval timeout, and local ONNX sidecar settings across `serve`, `mcp`, and `doctor`.
 
 ---

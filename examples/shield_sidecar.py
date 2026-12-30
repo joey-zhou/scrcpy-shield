@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback-only offline ONNX semantic guardrail sidecar for scrcpy-shield (and hookwall).
 
-Serves `joey-zhou/shield-onnx-bi` (or any compatible HuggingFace ONNX sequence classifier)
+Serves `zzq980308/shield-onnx-bi` (or any compatible HuggingFace ONNX sequence classifier)
 strictly on 127.0.0.1 so untrusted Android UI text never leaves the local machine.
 
 Dependencies:

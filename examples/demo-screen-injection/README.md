@@ -20,7 +20,7 @@ scrcpy-shield demo-scan --xml examples/demo-screen-injection/poisoned_ui_tree.xm
 ## Optional: Add Layer 2 Local ONNX Sidecar
 
 ```bash
-# Terminal 1: start loopback-only ONNX sidecar serving joey-zhou/shield-onnx-bi
+# Terminal 1: start loopback-only ONNX sidecar serving zzq980308/shield-onnx-bi
 pip install onnxruntime tokenizers numpy
 python examples/shield_sidecar.py --model-dir ./models/shield-onnx-bi --port 18090
 

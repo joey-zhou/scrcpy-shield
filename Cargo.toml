@@ -21,7 +21,7 @@ include = [
 
 [features]
 default = []
-# Optional local ONNX prompt-injection classifier hook (joey-zhou/shield-onnx-bi).
+# Optional local ONNX prompt-injection classifier hook (zzq980308/shield-onnx-bi).
 onnx = []
 
 [dependencies]

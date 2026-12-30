@@ -34,7 +34,7 @@ approve_patterns = [
 ]
 
 [onnx]
-# Optional loopback-only ONNX prompt-injection sidecar (joey-zhou/shield-onnx-bi).
+# Optional loopback-only ONNX prompt-injection sidecar (zzq980308/shield-onnx-bi).
 enabled = false
 endpoint = "http://127.0.0.1:18090/scan"
 threshold = 0.85

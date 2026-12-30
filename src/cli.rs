@@ -400,7 +400,7 @@ pub fn print_help() {
     println!("  --approval-timeout <SECS>  Red-crosshair approval timeout before DENY (default: {DEFAULT_APPROVAL_TIMEOUT_SECS})");
     println!("  --protect <PKG_PREFIX>     Add a protected package/activity prefix to the Vault (repeatable)");
     println!("  --approve-pattern <REGEX>  Require red-crosshair approval on UI labels/IDs matching regex (repeatable)");
-    println!("  --onnx-guard               Enable optional loopback ONNX screen-injection sidecar (joey-zhou/shield-onnx-bi)");
+    println!("  --onnx-guard               Enable optional loopback ONNX screen-injection sidecar (zzq980308/shield-onnx-bi)");
     println!("  --onnx-endpoint <URL>      Loopback ONNX sidecar URL (default: http://127.0.0.1:18090/scan)");
     println!("  --onnx-threshold <0.1..1>  ONNX prompt-injection score threshold (default: 0.85)");
     println!("  --token <SECRET>           Override generated 32-byte Bearer Token (min 32 chars)");

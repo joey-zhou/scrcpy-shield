@@ -49,7 +49,7 @@ Actions matching sensitive rules (button labels/resource IDs such as `Pay`, `Tra
 ### 3.3 Intent & On-Screen Prompt-Injection Guard
 
 - **URI Scheme Allowlist**: `open_url` strictly allows `http://` and `https://`, rejecting `tel:`, `sms:`, `file:`, `content:`, `intent:`, and USSD codes.
-- **Optional Local ONNX Scanner**: When enabled, extracted UI-tree text and notification strings pass through a local CPU ONNX binary classifier (such as Apache-2.0 `joey-zhou/shield-onnx-bi`, `<15ms`) before being returned to the LLM, flagging suspicious override instructions hidden inside incoming messages or webpages.
+- **Optional Local ONNX Scanner**: When enabled, extracted UI-tree text and notification strings pass through a local CPU ONNX binary classifier (such as Apache-2.0 `zzq980308/shield-onnx-bi`, `<15ms`) before being returned to the LLM, flagging suspicious override instructions hidden inside incoming messages or webpages.
 
 ---
 
@@ -63,7 +63,7 @@ src/
   ├── scrcpy/          # scrcpy-server v5.2 (v3.1 fallback) NALU demuxer, virtual display isolation, vault blanking, binary control encoder
   ├── mcp/             # stdio & loopback HTTP (/mcp) JSON-RPC 2.0 MCP server (11 tools)
   ├── policy/          # Loopback + Bearer auth, Protected App Vault, URI guard, HITL red-crosshair gate, audit log
-  ├── scanner/         # Always-on <1ms on-screen injection guard + loopback ONNX sidecar (joey-zhou/shield-onnx-bi)
+  ├── scanner/         # Always-on <1ms on-screen injection guard + loopback ONNX sidecar (zzq980308/shield-onnx-bi)
   └── server/          # Shared action engine, axum HTTP/WS gateway, rust-embed HUD asset server
 
 web/                   # Embedded zero-install Vue 3 + TypeScript + WebCodecs 60fps HUD

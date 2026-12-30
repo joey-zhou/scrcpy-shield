@@ -6,7 +6,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 /// Default public Apache-2.0 bilingual ONNX guardrail model (`<15ms` pure CPU).
-pub const RESERVED_ONNX_MODEL_ID: &str = "joey-zhou/shield-onnx-bi";
+pub const RESERVED_ONNX_MODEL_ID: &str = "zzq980308/shield-onnx-bi";
 
 /// Default loopback-only ONNX sidecar endpoint (shared JSON contract with `hookwall`).
 pub const DEFAULT_ONNX_ENDPOINT: &str = "http://127.0.0.1:18090/scan";
@@ -101,7 +101,7 @@ pub trait PromptInjectionScanner: Send + Sync {
 
 /// Two-layer on-screen prompt-injection guard:
 /// 1) Always-on `<1ms` deterministic Unicode smuggling & override-phrase filter.
-/// 2) Optional loopback-only local ONNX sidecar (`joey-zhou/shield-onnx-bi`) with zero external egress.
+/// 2) Optional loopback-only local ONNX sidecar (`zzq980308/shield-onnx-bi`) with zero external egress.
 #[derive(Debug, Clone, Default)]
 pub struct ScreenInjectionScanner {
     sidecar: OnnxSidecarConfig,
@@ -182,7 +182,7 @@ impl PromptInjectionScanner for ScreenInjectionScanner {
     }
 }
 
-/// Optional async escalation to a local loopback ONNX sidecar (`joey-zhou/shield-onnx-bi`).
+/// Optional async escalation to a local loopback ONNX sidecar (`zzq980308/shield-onnx-bi`).
 /// Degrades gracefully to deterministic findings if the local sidecar is offline.
 pub async fn escalate_onnx_sidecar(
     scanner: &dyn PromptInjectionScanner,
@@ -450,6 +450,6 @@ mod tests {
             .flagged_reason
             .as_deref()
             .unwrap()
-            .contains("joey-zhou/shield-onnx-bi"));
+            .contains("zzq980308/shield-onnx-bi"));
     }
 }
