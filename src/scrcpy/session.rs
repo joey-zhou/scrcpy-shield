@@ -12,8 +12,153 @@ use tokio::time::{sleep, timeout};
 
 use crate::adb::client::{parse_virtual_display_id, AdbClient, AdbDevice, ScrcpyLaunchConfig};
 use crate::adb::server_jar::{ScrcpyProtocolVersion, SCRCPY_REMOTE_JAR_PATH};
+use crate::policy::approval::now_epoch_ms;
 use crate::policy::audit::{AuditLog, AuditSeverity};
 use crate::policy::vault::{ForegroundApp, ProtectedAppVault, VaultState};
+
+pub const DEFAULT_TAP_HOLD_MS: u32 = 35;
+pub const MIN_TOUCH_HOLD_MS: u32 = 20;
+pub const MAX_TOUCH_HOLD_MS: u32 = 5_000;
+pub const LONG_PRESS_THRESHOLD_MS: u32 = 400;
+/// Short taps remain highlighted on the HUD for at least 250ms so human operators can spot them.
+pub const MIN_TOUCH_DISPLAY_MS: u64 = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchKind {
+    Tap,
+    LongPress,
+    Swipe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchPhase {
+    Down,
+    Up,
+}
+
+/// Real-time touch coordinate and duration telemetry broadcast to the WebCodecs HUD overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TouchVisualEvent {
+    pub id: String,
+    pub source: String,
+    pub serial: String,
+    pub kind: TouchKind,
+    pub phase: TouchPhase,
+    pub x: i32,
+    pub y: i32,
+    pub x2: Option<i32>,
+    pub y2: Option<i32>,
+    pub screen_width: u16,
+    pub screen_height: u16,
+    pub down_at_ms: u64,
+    pub up_at_ms: Option<u64>,
+    pub duration_ms: u64,
+    pub hold_visible_ms: u64,
+    pub label: Option<String>,
+}
+
+impl TouchVisualEvent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn tap_down(
+        id: String,
+        source: &str,
+        serial: &str,
+        kind: TouchKind,
+        x: i32,
+        y: i32,
+        screen_width: u16,
+        screen_height: u16,
+        planned_ms: u32,
+        down_at_ms: u64,
+        label: Option<String>,
+    ) -> Self {
+        let duration_ms = u64::from(planned_ms);
+        Self {
+            id,
+            source: source.to_string(),
+            serial: serial.to_string(),
+            kind,
+            phase: TouchPhase::Down,
+            x,
+            y,
+            x2: None,
+            y2: None,
+            screen_width,
+            screen_height,
+            down_at_ms,
+            up_at_ms: None,
+            duration_ms,
+            hold_visible_ms: duration_ms.max(MIN_TOUCH_DISPLAY_MS),
+            label,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn swipe_down(
+        id: String,
+        source: &str,
+        serial: &str,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        screen_width: u16,
+        screen_height: u16,
+        planned_ms: u32,
+        down_at_ms: u64,
+    ) -> Self {
+        let duration_ms = u64::from(planned_ms);
+        Self {
+            id,
+            source: source.to_string(),
+            serial: serial.to_string(),
+            kind: TouchKind::Swipe,
+            phase: TouchPhase::Down,
+            x: x1,
+            y: y1,
+            x2: Some(x2),
+            y2: Some(y2),
+            screen_width,
+            screen_height,
+            down_at_ms,
+            up_at_ms: None,
+            duration_ms,
+            hold_visible_ms: duration_ms.max(MIN_TOUCH_DISPLAY_MS),
+            label: None,
+        }
+    }
+
+    /// Finalizes the gesture with real down/up timestamps and guarantees >= 250ms display window.
+    pub fn finish(&self, actual_down_ms: u64, up_at_ms: u64) -> Self {
+        let duration_ms = up_at_ms.saturating_sub(actual_down_ms);
+        Self {
+            phase: TouchPhase::Up,
+            down_at_ms: actual_down_ms,
+            up_at_ms: Some(up_at_ms),
+            duration_ms,
+            hold_visible_ms: duration_ms.max(MIN_TOUCH_DISPLAY_MS),
+            ..self.clone()
+        }
+    }
+}
+
+/// Normalizes optional tap duration and classifies holds >= 400ms as `LongPress`.
+pub fn normalize_tap_duration_ms(raw: Option<u32>) -> (u32, TouchKind) {
+    match raw {
+        None => (DEFAULT_TAP_HOLD_MS, TouchKind::Tap),
+        Some(ms) => {
+            let clamped = ms.clamp(MIN_TOUCH_HOLD_MS, MAX_TOUCH_HOLD_MS);
+            let kind = if clamped >= LONG_PRESS_THRESHOLD_MS {
+                TouchKind::LongPress
+            } else {
+                TouchKind::Tap
+            };
+            (clamped, kind)
+        }
+    }
+}
 use crate::scrcpy::protocol::{
     encode_inject_keycode, encode_inject_text, encode_inject_touch, encode_reset_video,
     encode_start_app, encode_swipe_packets, encode_ws_meta_frame, encode_ws_vault_blank_frame,
@@ -673,13 +818,25 @@ impl ScrcpySession {
         let _ = self.control_tx.send(encode_reset_video().to_vec()).await;
     }
 
-    pub async fn inject_tap(&self, x: i32, y: i32) -> Result<(), String> {
+    pub async fn send_touch_down(&self, x: i32, y: i32) -> Result<u64, String> {
         let (w, h) = self.video_dimensions().await;
         let down = encode_inject_touch(ACTION_DOWN, POINTER_ID_GENERIC_FINGER, x, y, w, h, 0xFFFF);
-        let up = encode_inject_touch(ACTION_UP, POINTER_ID_GENERIC_FINGER, x, y, w, h, 0x0000);
         self.send_control_packet(down.to_vec()).await?;
-        sleep(Duration::from_millis(35)).await;
-        self.send_control_packet(up.to_vec()).await
+        Ok(now_epoch_ms())
+    }
+
+    pub async fn send_touch_up(&self, x: i32, y: i32) -> Result<u64, String> {
+        let (w, h) = self.video_dimensions().await;
+        let up = encode_inject_touch(ACTION_UP, POINTER_ID_GENERIC_FINGER, x, y, w, h, 0x0000);
+        self.send_control_packet(up.to_vec()).await?;
+        Ok(now_epoch_ms())
+    }
+
+    pub async fn inject_tap(&self, x: i32, y: i32) -> Result<(), String> {
+        self.send_touch_down(x, y).await?;
+        sleep(Duration::from_millis(DEFAULT_TAP_HOLD_MS.into())).await;
+        self.send_touch_up(x, y).await?;
+        Ok(())
     }
 
     pub async fn inject_swipe(
@@ -690,15 +847,38 @@ impl ScrcpySession {
         y2: i32,
         duration_ms: u32,
     ) -> Result<(), String> {
+        self.inject_swipe_timed(x1, y1, x2, y2, duration_ms).await?;
+        Ok(())
+    }
+
+    pub async fn inject_swipe_timed(
+        &self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        duration_ms: u32,
+    ) -> Result<(u64, u64), String> {
         let (w, h) = self.video_dimensions().await;
         let steps = (duration_ms / 16).clamp(4, 30);
         let step_delay = Duration::from_millis((duration_ms.max(40) / steps).into());
         let packets = encode_swipe_packets(x1, y1, x2, y2, w, h, steps);
-        for pkt in packets {
+        let last_idx = packets.len().saturating_sub(1);
+        let mut down_at_ms = now_epoch_ms();
+        let mut up_at_ms = down_at_ms;
+        for (idx, pkt) in packets.into_iter().enumerate() {
             self.send_control_packet(pkt.to_vec()).await?;
-            sleep(step_delay).await;
+            let sent_ms = now_epoch_ms();
+            if idx == 0 {
+                down_at_ms = sent_ms;
+            }
+            if idx == last_idx {
+                up_at_ms = sent_ms;
+            } else {
+                sleep(step_delay).await;
+            }
         }
-        Ok(())
+        Ok((down_at_ms, up_at_ms))
     }
 
     pub async fn inject_keycode(&self, keycode: i32) -> Result<(), String> {

@@ -22,11 +22,12 @@ use crate::policy::approval::{
 };
 use crate::policy::audit::{AuditEntry, AuditLog};
 use crate::policy::auth::BearerToken;
+use crate::policy::device::DevicePolicyRegistry;
 use crate::policy::vault::{ProtectedAppVault, VaultState};
 use crate::scanner::PromptInjectionScanner;
 use crate::scrcpy::protocol::encode_ws_vault_blank_frame;
-use crate::scrcpy::session::{ScrcpySession, SessionStatus, StreamConfig};
-use crate::server::actions::TapParams;
+use crate::scrcpy::session::{ScrcpySession, SessionStatus, StreamConfig, TouchVisualEvent};
+use crate::server::actions::{SwipeParams, TapParams};
 
 #[derive(RustEmbed)]
 #[folder = "web/dist"]
@@ -38,6 +39,7 @@ pub struct AppState {
     pub token: BearerToken,
     pub vault: ProtectedAppVault,
     pub approval_gate: ApprovalGate,
+    pub device_policy: DevicePolicyRegistry,
     pub audit: AuditLog,
     pub scanner: Arc<dyn PromptInjectionScanner>,
     pub stream_config: StreamConfig,
@@ -47,6 +49,7 @@ pub struct AppState {
     pub latest_ui_tree: Arc<RwLock<Option<PrunedUiTree>>>,
     pub ui_tree_events: broadcast::Sender<Option<PrunedUiTree>>,
     pub session_events: broadcast::Sender<String>,
+    pub touch_events: broadcast::Sender<TouchVisualEvent>,
 }
 
 #[derive(Deserialize)]
@@ -55,10 +58,25 @@ struct WsAuthQuery {
 }
 
 #[derive(Serialize)]
+struct ActiveDevicePolicyView {
+    serial: String,
+    label: Option<String>,
+    allowed: bool,
+    read_only: bool,
+    vault_rules: usize,
+    custom_patterns: usize,
+    approval_timeout_secs: u64,
+    has_override: bool,
+}
+
+#[derive(Serialize)]
 struct StatusResponse {
     version: &'static str,
     bind: String,
     vault_rules: usize,
+    allowed_serials: Vec<String>,
+    configured_device_policies: usize,
+    active_device_policy: Option<ActiveDevicePolicyView>,
     scanner_model_id: &'static str,
     scanner_active: bool,
     session: Option<SessionStatus>,
@@ -72,6 +90,7 @@ struct TapRequest {
     x: Option<i32>,
     y: Option<i32>,
     label: Option<String>,
+    duration_ms: Option<u32>,
     #[serde(default)]
     force_approval: bool,
 }
@@ -146,6 +165,9 @@ enum ServerWsEvent {
     UiTreeUpdated {
         ui_tree: Option<PrunedUiTree>,
     },
+    Touch {
+        event: TouchVisualEvent,
+    },
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -217,10 +239,28 @@ async fn build_status_response(state: &AppState) -> StatusResponse {
         Some(s) => Some(s.status().await),
         None => None,
     };
+    let active_device_policy = session_status.as_ref().map(|s| {
+        let binding = state.device_policy.binding_for(&s.serial);
+        ActiveDevicePolicyView {
+            serial: s.serial.clone(),
+            label: binding.label,
+            allowed: state.device_policy.is_allowed(&s.serial),
+            read_only: binding.read_only,
+            vault_rules: binding.vault.rule_count(),
+            custom_patterns: binding.custom_patterns,
+            approval_timeout_secs: binding.approval_timeout_secs,
+            has_override: binding.has_override,
+        }
+    });
     StatusResponse {
         version: VERSION,
         bind: state.bind_addr.to_string(),
-        vault_rules: state.vault.rule_count(),
+        vault_rules: active_device_policy
+            .as_ref()
+            .map_or_else(|| state.vault.rule_count(), |p| p.vault_rules),
+        allowed_serials: state.device_policy.allowlist_vec(),
+        configured_device_policies: state.device_policy.override_count(),
+        active_device_policy,
         scanner_model_id: state.scanner.model_id(),
         scanner_active: state.scanner.is_active(),
         session: session_status,
@@ -278,6 +318,7 @@ async fn handle_list_devices(State(state): State<AppState>, headers: HeaderMap) 
         Ok(devices) => Json(serde_json::json!({
             "ok": true,
             "active_serial": active_serial,
+            "allowed_serials": state.device_policy.allowlist_vec(),
             "devices": devices,
         }))
         .into_response(),
@@ -326,7 +367,7 @@ async fn handle_ui_tree(State(state): State<AppState>, headers: HeaderMap) -> Re
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    match state.action_get_ui_tree("hud").await {
+    match state.action_get_ui_tree("hud", None).await {
         Ok(pruned) => Json(serde_json::json!({
             "ok": true,
             "ui_tree": pruned,
@@ -348,10 +389,12 @@ async fn handle_tap(
         .action_tap(
             "hud",
             TapParams {
+                device_serial: None,
                 node_id: req.node_id,
                 x: req.x,
                 y: req.y,
                 label: req.label,
+                duration_ms: req.duration_ms,
                 force_approval: req.force_approval,
             },
         )
@@ -360,8 +403,12 @@ async fn handle_tap(
         Ok(out) => Json(serde_json::json!({
             "ok": true,
             "action": out.action,
+            "kind": out.kind,
             "x": out.x,
             "y": out.y,
+            "down_at_ms": out.down_at_ms,
+            "up_at_ms": out.up_at_ms,
+            "duration_ms": out.duration_ms,
             "approval_id": out.approval_id,
         }))
         .into_response(),
@@ -380,15 +427,24 @@ async fn handle_swipe(
     match state
         .action_swipe(
             "hud",
-            req.x1,
-            req.y1,
-            req.x2,
-            req.y2,
-            req.duration_ms.unwrap_or(280),
+            SwipeParams {
+                device_serial: None,
+                x1: req.x1,
+                y1: req.y1,
+                x2: req.x2,
+                y2: req.y2,
+                duration_ms: req.duration_ms.unwrap_or(280),
+            },
         )
         .await
     {
-        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(out) => Json(serde_json::json!({
+            "ok": true,
+            "down_at_ms": out.down_at_ms,
+            "up_at_ms": out.up_at_ms,
+            "duration_ms": out.duration_ms,
+        }))
+        .into_response(),
         Err(err) => err.into_http_response(),
     }
 }
@@ -401,7 +457,7 @@ async fn handle_key(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    match state.action_press_key("hud", req.keycode).await {
+    match state.action_press_key("hud", None, req.keycode).await {
         Ok(()) => Json(serde_json::json!({ "ok": true, "keycode": req.keycode })).into_response(),
         Err(err) => err.into_http_response(),
     }
@@ -415,7 +471,7 @@ async fn handle_text(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    match state.action_type_text("hud", &req.text).await {
+    match state.action_type_text("hud", None, &req.text).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(err) => err.into_http_response(),
     }
@@ -429,7 +485,7 @@ async fn handle_open_url(
     if let Err(resp) = check_http_auth(&state, &headers) {
         return resp;
     }
-    match state.action_open_url("hud", &req.url).await {
+    match state.action_open_url("hud", None, &req.url).await {
         Ok(validated) => Json(serde_json::json!({ "ok": true, "url": validated })).into_response(),
         Err(err) => err.into_http_response(),
     }
@@ -594,6 +650,7 @@ async fn serve_events_socket(socket: WebSocket, state: AppState) {
     let mut audit_rx = state.audit.subscribe();
     let mut ui_tree_rx = state.ui_tree_events.subscribe();
     let mut session_rx = state.session_events.subscribe();
+    let mut touch_rx = state.touch_events.subscribe();
     let mut vault_rx = state.active_session().await.map(|s| s.subscribe_vault());
 
     loop {
@@ -631,6 +688,13 @@ async fn serve_events_socket(socket: WebSocket, state: AppState) {
             tree = ui_tree_rx.recv() => {
                 if let Ok(ui_tree) = tree {
                     if send_event_json(&mut ws_tx, &ServerWsEvent::UiTreeUpdated { ui_tree }).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            touch = touch_rx.recv() => {
+                if let Ok(event) = touch {
+                    if send_event_json(&mut ws_tx, &ServerWsEvent::Touch { event }).await.is_err() {
                         break;
                     }
                 }
@@ -761,36 +825,54 @@ mod tests {
     use crate::policy::approval::ApprovalGate;
     use crate::policy::audit::AuditLog;
     use crate::policy::auth::BearerToken;
+    use crate::policy::device::DevicePolicyRegistry;
     use crate::policy::vault::ProtectedAppVault;
     use crate::scanner::ScreenInjectionScanner;
     use crate::scrcpy::session::StreamConfig;
 
-    fn test_state() -> (AppState, String) {
+    fn test_state(allowed_serials: &[String]) -> (AppState, String) {
         let token = BearerToken::generate().expect("token");
         let raw = token.as_str().to_string();
         let (ui_tree_events, _) = broadcast::channel(8);
         let (session_events, _) = broadcast::channel(8);
+        let (touch_events, _) = broadcast::channel(16);
+        let vault = ProtectedAppVault::new(&[]);
+        let approval_gate = ApprovalGate::new(Duration::from_secs(30));
+        let stream_config = StreamConfig::default();
+        let device_policy = DevicePolicyRegistry::new(
+            allowed_serials,
+            &std::collections::BTreeMap::new(),
+            &[],
+            vault.clone(),
+            approval_gate.clone(),
+            stream_config.clone(),
+            0,
+            30,
+        )
+        .expect("device policy");
         let state = AppState {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7788),
             token,
-            vault: ProtectedAppVault::new(&[]),
-            approval_gate: ApprovalGate::new(Duration::from_secs(30)),
+            vault,
+            approval_gate,
+            device_policy,
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            stream_config: StreamConfig::default(),
+            stream_config,
             scrcpy_server_override: None,
             auto_download_server: false,
             session: Arc::new(RwLock::new(None)),
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,
             session_events,
+            touch_events,
         };
         (state, raw)
     }
 
     #[tokio::test]
     async fn api_and_http_mcp_enforce_bearer_token_and_uri_guard() {
-        let (state, token) = test_state();
+        let (state, token) = test_state(&[]);
         let app = build_router(state);
 
         // Missing Bearer token -> 401 on REST and /mcp
@@ -894,5 +976,28 @@ mod tests {
             .get(header::CONTENT_DISPOSITION)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s.contains("scrcpy-shield-audit.json")));
+
+        // Serial allowlist blocks unauthorized switch & wireless connect calls fail-closed.
+        let (locked_state, locked_token) = test_state(&["LAB-ALLOWED-01".to_string()]);
+        let locked_app = build_router(locked_state);
+        for (uri, payload) in [
+            ("/api/devices/switch", r#"{"serial":"PERSONAL-MAIN"}"#),
+            ("/api/devices/connect", r#"{"address":"192.168.1.99:5555"}"#),
+        ] {
+            let resp = locked_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {locked_token}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "uri={uri}");
+        }
     }
 }

@@ -23,7 +23,7 @@
 
 > **独立社区工具声明**：`scrcpy-shield` 是一个面向 [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) 与 MCP 手机 Agent 工作流的**独立开源安全网关与浏览器 HUD**（与 Genymobile 无隶属或背书关系）。
 
-> **`v0.3.0` 头条新特性 — 后台隔离虚拟屏模式（`scrcpy v5.2`）**：通过 `--virtual-display 1080x1920/240 --start-app com.example.app`（可选 `--vd-desktop-mode`）配合 `vd_destroy_content=true`，将 AI Agent 物理隔离在独立虚拟屏运行目标 App，绝不抢占主屏焦点或窥视个人通知。已内置核验版 `scrcpy-server-v5.2`（保留 `v3.1` 兼容回退）、第 11 个 MCP 工具 `launch_isolated_app`、`scrcpy-shield pair <host:port> <code>` 无线配对、HUD **Virtual Display Isolated** 徽章及审计日志一键导出 JSON。
+> **`v0.4.0` 头条新特性 — 实时触控落点轨迹可视化（`mobile-mcp#600`）与多设备序列号白名单锁**：无需依赖对合成输入失效的 Android“显示点按操作”开关，WebCodecs HUD 实时叠加渐隐红十字准星、触控圆环（`duration_ms >= 400` 长按显示双层琥珀脉冲环）、无畸变 SVG 滑动轨迹箭头与按压毫秒标尺（短按最小展示 `250ms`）。新增 `--allow-serial` / `allowed_serials` 白名单锁、`[devices."<serial>"]` 单设备策略覆盖（含 `read_only = true`）与 MCP 可选 `device_serial` 强校验，Fail-Closed 拦截误向私人主力机发送控屏操作。详见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 真机实测演示：60fps WebCodecs HUD、红十字审批与黑屏保险箱
 
@@ -46,6 +46,8 @@
 
 | 维度 | 裸 ADB / 通用 Mobile MCP | `scrcpy-shield` |
 |---|---|---|
+| **实时触控落点与按压时长** | 依赖 Android“显示点按操作”（对合成输入失效） | **HUD 实时红十字准星、触控圆环、SVG 滑动轨迹与按压毫秒标尺（最小 `250ms` 展示窗）** |
+| **多设备序列号隔离锁** | 多机直连易误控私人主力机 | **Fail-Closed `--allow-serial` / `allowed_serials`、`[devices."<serial>"]` 独立策略与 MCP `device_serial` 锁定** |
 | **后台隔离虚拟屏模式** | 抢占主屏并暴露所有个人通知 | **独立 `scrcpy v5.2` 虚拟屏（`--virtual-display` + `--start-app` + `vd_destroy_content=true`，可选 `--vd-desktop-mode`）** |
 | **网络暴露面** | 常裸绑公网/局域网端口且无鉴权 | **默认强锁 `127.0.0.1` 环回 + 强制 32 字节随机 Bearer Token** |
 | **银行 / 支付 / 2FA / 设置** | 原图直接发给云端大模型 | **敏感 App 保险箱（内置 44 条规则）：Fail-Closed 黑屏占位 + 硬拒所有点击** |
@@ -113,6 +115,9 @@ scrcpy-shield doctor --download
 # 后台隔离虚拟屏模式：不抢占主屏、不窥视个人通知
 scrcpy-shield serve --virtual-display 1080x1920/240 --start-app com.example.app
 
+# 企业多设备安全锁：仅放行指定测试机序列号（其余设备 Fail-Closed 硬拦）
+scrcpy-shield serve --allow-serial LAB-PIXEL-01
+
 # 可选开启 Android 17 虚拟屏桌面模式（scrcpy v5.2）
 scrcpy-shield serve --virtual-display 1920x1080/240 --start-app com.example.app --vd-desktop-mode
 
@@ -156,9 +161,9 @@ scrcpy-shield serve
 | `launch_isolated_app` | 在后台隔离虚拟屏（`new_display` + `vd_destroy_content=true`，可选桌面模式）启动指定 App | 严格包名/规格校验 + Vault 预检 + `display_id` 隔离 |
 | `get_ui_tree` | 抓取并剪枝无障碍树为 `[1] 文本 (x,y,w,h)`，同步在 HUD 叠加绿色编号框 | 保险箱 Fail-Closed 硬拦 + `<1ms`/ONNX 脱敏 + 虚拟屏隔离（严禁泄漏主屏 0） |
 | `screenshot_crop` | 按 `node_id` 或 `(x,y,w,h)` 按需局部裁图返回 PNG | 虚拟屏按 `display_id` 定向 `screencap -d`；保险箱激活时返回纯黑红框占位 PNG |
-| `tap_node` | 按编号 `node_id` 精准点击控件 | 实时保险箱 + 红十字审批 + 审批后二次 TOCTOU 复核 |
-| `tap_xy` | 点击指定视频坐标 `(x, y)` | 强制触发红十字审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒） |
-| `swipe` | 平滑插值滑动手势（`x1, y1, x2, y2, duration_ms`） | 实时保险箱校验 |
+| `tap_node` | 按编号 `node_id` 点击控件（传 `duration_ms >= 400` 触发长按） | 实时保险箱 + 红十字审批 + TOCTOU 复核 + HUD 实时落点/毫秒标尺 |
+| `tap_xy` | 点击指定视频坐标 `(x, y)`（传 `duration_ms >= 400` 触发长按） | 强制触发红十字审批（`Space` 放行 / `Esc` 拒绝 / 30s 超时自动拒）+ HUD 实时落点/毫秒标尺 |
+| `swipe` | 平滑插值滑动手势（`x1, y1, x2, y2, duration_ms`） | 实时保险箱校验 + HUD SVG 滑动轨迹与毫秒标尺 |
 | `type_text` | 经 `scrcpy` 控制通道注入 UTF-8 文本（`<=300` 字节） | 实时保险箱校验 |
 | `press_key` | 按键名（`home`/`back`/`enter`/`recents` 等）或键码触发按键 | 实时保险箱校验 |
 | `open_url` | 拉起 Android `VIEW` Intent 打开网页 | 仅放行 `http://` 与 `https://`，硬拦 `tel:`、`sms:`、`file:`、`content:`、`intent:`、USSD 与 Shell 注入字符 |
@@ -171,8 +176,8 @@ scrcpy-shield serve
 - **Fail-Closed 敏感 App 保险箱**：持续监控实时显示层焦点（`dumpsys window displays`，自动规避历史 `LAST ANR` 残影），内置 44 条银行/支付宝/微信支付 Activity/2FA/密码管理/系统设置/权限弹窗规则，且未知前台包名一律按阻断处理；支持 `--protect <pkg>` 追加规则。
 - **红十字准星人工审批**：命中高危关键词或 `--approve-pattern <REGEX>` 时挂起 MCP 调用并在 60fps 画面对应坐标弹出红十字准星与倒计时进度条，按 `Space` 放行一次、按 `Esc` 或超时一律 `DENY`。
 - **屏幕提示词注入防护**：内置 `<1ms` 隐形 Unicode Tag/BiDi 走私与指令覆写截断，内置零手机依赖的 `scrcpy-shield demo-scan` 演示靶场（[examples/demo-screen-injection](./examples/demo-screen-injection/)），并附带开箱即用的本地环回 ONNX 侧车脚本（[examples/shield_sidecar.py](./examples/shield_sidecar.py)，对接 [`zzq980308/shield-onnx-bi`](https://huggingface.co/zzq980308/shield-onnx-bi)，详见 [docs/ONNX_GUARD.md](./docs/ONNX_GUARD.md)）。
-- **持久化策略文件（`~/.scrcpy-shield/policy.toml`）**：执行 `scrcpy-shield init-policy` 一次生成，自动在 `serve`、`mcp`、`doctor` 间复用自定义受保护包名、审批正则、超时与 ONNX 侧车配置。
-- **Official MCP Registry**：`io.github.joey-zhou/scrcpy-shield`（配套 OCI 镜像 `ghcr.io/joey-zhou/scrcpy-shield`）。
+- **持久化策略文件（`~/.scrcpy-shield/policy.toml`）**：执行 `scrcpy-shield init-policy` 一次生成，自动在 `serve`、`mcp`、`doctor` 间复用 `allowed_serials` 白名单、`[devices."<serial>"]` 单设备覆盖（`read_only`、`virtual_display`、`extra_protected_packages`、`approve_patterns`、`approval_timeout_secs`）、全局规则与 ONNX 侧车配置。
+- **Official MCP Registry**：`io.github.joey-zhou/scrcpy-shield`（配套 OCI 镜像 `ghcr.io/joey-zhou/scrcpy-shield:0.4.0`）。
 
 ---
 

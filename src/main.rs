@@ -28,6 +28,7 @@ use scrcpy_shield::policy::auth::{validate_bind_addr, BearerToken};
 use scrcpy_shield::policy::config::{
     load_policy_file, merge_policy_into_args, write_starter_policy,
 };
+use scrcpy_shield::policy::device::DevicePolicyRegistry;
 use scrcpy_shield::policy::vault::ProtectedAppVault;
 use scrcpy_shield::scanner::{
     escalate_onnx_sidecar, OnnxSidecarConfig, PromptInjectionScanner, ScreenInjectionScanner,
@@ -182,13 +183,19 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     println!("scrcpy-shield {VERSION} doctor");
     println!("----------------------------------------");
 
+    let mut effective_allowlist = args.allowed_serials.clone();
     match load_policy_file(args.config_path.as_deref()) {
         Ok((Some(path), policy)) => {
+            if effective_allowlist.is_empty() {
+                effective_allowlist = policy.allowed_serials.clone();
+            }
             println!(
-                "[OK] Policy config    : {} (+{} vault rules, {} regexes, onnx={})",
+                "[OK] Policy config    : {} (+{} vault rules, {} regexes, {} allowed serials, {} device overrides, onnx={})",
                 path.display(),
                 policy.extra_protected_packages.len(),
                 policy.approve_patterns.len(),
+                effective_allowlist.len(),
+                policy.devices.len(),
                 policy.onnx.enabled
             );
         }
@@ -220,7 +227,11 @@ async fn run_doctor(args: DoctorArgs) -> Result<(), String> {
         }
     }
 
-    if let Ok(device) = adb.resolve_device(args.serial.as_deref()).await {
+    let allow_slice = (!effective_allowlist.is_empty()).then_some(effective_allowlist.as_slice());
+    if let Ok(device) = adb
+        .resolve_device_with_allowlist(args.serial.as_deref(), allow_slice)
+        .await
+    {
         let vault = ProtectedAppVault::new(&[]);
         let fg = adb.foreground_app(&device.serial).await;
         let eval = vault.evaluate(fg.as_ref());
@@ -315,13 +326,26 @@ async fn build_base_state(args: &mut ServeArgs) -> Result<(AppState, Option<Stri
         vd_desktop_mode: args.vd_desktop_mode,
     };
 
+    let device_policy = DevicePolicyRegistry::new(
+        &args.allowed_serials,
+        &policy.devices,
+        &args.extra_protected_packages,
+        vault.clone(),
+        approval_gate.clone(),
+        stream_config.clone(),
+        args.approve_patterns.len(),
+        args.approval_timeout_secs,
+    )?;
+
     let (ui_tree_events, _) = broadcast::channel(16);
     let (session_events, _) = broadcast::channel(16);
+    let (touch_events, _) = broadcast::channel(64);
     let state = AppState {
         bind_addr,
         token,
         vault,
         approval_gate,
+        device_policy,
         audit,
         scanner,
         stream_config,
@@ -331,6 +355,7 @@ async fn build_base_state(args: &mut ServeArgs) -> Result<(AppState, Option<Stri
         latest_ui_tree: Arc::new(RwLock::new(None)),
         ui_tree_events,
         session_events,
+        touch_events,
     };
 
     Ok((state, loaded_path.map(|p| p.display().to_string())))
@@ -340,8 +365,17 @@ async fn attach_device_session(
     args: &ServeArgs,
     state: &AppState,
 ) -> Result<Arc<ScrcpySession>, String> {
+    if let Some(serial) = args.serial.as_deref() {
+        state.device_policy.check_allowed(serial)?;
+    }
     let adb = AdbClient::discover()?;
-    let device = adb.resolve_device(args.serial.as_deref()).await?;
+    let device = adb
+        .resolve_device_with_allowlist(
+            args.serial.as_deref(),
+            state.device_policy.allowed_serials(),
+        )
+        .await?;
+    let binding = state.device_policy.binding_for(&device.serial);
     let server_jar =
         resolve_server_jar(args.scrcpy_server.as_deref(), args.auto_download_server).await?;
 
@@ -350,8 +384,8 @@ async fn attach_device_session(
         device,
         &server_jar.path,
         server_jar.version,
-        state.stream_config.clone(),
-        state.vault.clone(),
+        binding.stream_config,
+        binding.vault,
         state.audit.clone(),
     )
     .await
@@ -400,10 +434,16 @@ async fn run_serve(mut args: ServeArgs) -> Result<(), String> {
         println!("Policy File  : {cfg_path}");
     }
     println!(
-        "Security     : {} vault rules | {} custom regexes | approval timeout {}s | ONNX: {}",
+        "Security     : {} vault rules | {} custom regexes | approval timeout {}s | allowlist: {} | device overrides: {} | ONNX: {}",
         state.vault.rule_count(),
         args.approve_patterns.len(),
         args.approval_timeout_secs,
+        if state.device_policy.allowed_serials().is_some() {
+            state.device_policy.allowlist_vec().join(",")
+        } else {
+            "open".to_string()
+        },
+        state.device_policy.override_count(),
         if args.onnx_guard {
             "enabled (loopback)"
         } else {

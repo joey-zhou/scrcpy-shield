@@ -8,9 +8,31 @@ import type {
   PrunedUiTree,
   ServerWsEvent,
   StatusResponse,
+  TouchVisualEvent,
   UiNode,
   VaultState,
 } from "./types";
+
+interface ActiveTouch {
+  id: string;
+  kind: "tap" | "long_press" | "swipe";
+  phase: "down" | "up";
+  x: number;
+  y: number;
+  x2: number | null;
+  y2: number | null;
+  screenWidth: number;
+  screenHeight: number;
+  downPerf: number;
+  upPerf: number | null;
+  durationMs: number;
+  holdVisibleMs: number;
+  label: string | null;
+}
+
+const TOUCH_FADE_MS = 650;
+const MIN_TOUCH_HOLD_MS = 250;
+const RULER_SCALE_MS = 1000;
 
 const TOKEN_STORAGE_KEY = "scrcpy_shield_bearer_token";
 
@@ -29,6 +51,9 @@ const vault = ref<VaultState>({
 });
 const uiTree = ref<PrunedUiTree | null>(null);
 const showOverlay = ref<boolean>(true);
+const showTouchTrace = ref<boolean>(true);
+const activeTouches = ref<ActiveTouch[]>([]);
+const animNowPerf = ref<number>(performance.now());
 const pendingApprovals = ref<PendingApprovalView[]>([]);
 const auditEntries = ref<AuditEntry[]>([]);
 
@@ -57,6 +82,11 @@ let videoWs: WebSocket | null = null;
 let eventsWs: WebSocket | null = null;
 let reconnectTimer: number | null = null;
 let clockTimer: number | null = null;
+let touchRafId: number | null = null;
+
+const selectedDeviceObj = computed<AdbDevice | null>(
+  () => devices.value.find((d) => d.serial === selectedSerial.value) ?? null,
+);
 
 const webCodecsSupported = ScrcpyWebCodecsPlayer.isSupported();
 
@@ -274,6 +304,7 @@ function handleServerEvent(ev: ServerWsEvent): void {
       selectedSerial.value = ev.status.session.serial;
     }
     uiTree.value = null;
+    clearTouchMarkers();
     player?.clearCanvas();
     reconnectVideoStream();
     void refreshDevices();
@@ -281,6 +312,7 @@ function handleServerEvent(ev: ServerWsEvent): void {
     vault.value = ev.vault;
     if (ev.vault.blocked) {
       uiTree.value = null;
+      clearTouchMarkers();
       player?.clearCanvas();
     }
   } else if (ev.type === "approval") {
@@ -297,7 +329,168 @@ function handleServerEvent(ev: ServerWsEvent): void {
     auditEntries.value = [ev.entry, ...auditEntries.value].slice(0, 120);
   } else if (ev.type === "ui_tree_updated") {
     uiTree.value = ev.ui_tree;
+  } else if (ev.type === "touch") {
+    ingestTouchEvent(ev.event);
   }
+}
+
+function ingestTouchEvent(ev: TouchVisualEvent): void {
+  if (vault.value.blocked) return;
+  const perfNow = performance.now();
+  const idx = activeTouches.value.findIndex((t) => t.id === ev.id);
+  const entry: ActiveTouch =
+    idx >= 0
+      ? {
+          ...activeTouches.value[idx],
+          phase: ev.phase,
+          upPerf: ev.phase === "up" ? perfNow : null,
+          durationMs: ev.duration_ms,
+          holdVisibleMs: Math.max(MIN_TOUCH_HOLD_MS, ev.hold_visible_ms || ev.duration_ms),
+        }
+      : {
+          id: ev.id,
+          kind: ev.kind,
+          phase: ev.phase,
+          x: ev.x,
+          y: ev.y,
+          x2: ev.x2,
+          y2: ev.y2,
+          screenWidth: ev.screen_width > 0 ? ev.screen_width : streamWidth.value,
+          screenHeight: ev.screen_height > 0 ? ev.screen_height : streamHeight.value,
+          downPerf: perfNow,
+          upPerf: ev.phase === "up" ? perfNow : null,
+          durationMs: ev.duration_ms,
+          holdVisibleMs: Math.max(MIN_TOUCH_HOLD_MS, ev.hold_visible_ms || ev.duration_ms),
+          label: ev.label,
+        };
+
+  if (idx >= 0) {
+    const next = [...activeTouches.value];
+    next[idx] = entry;
+    activeTouches.value = next;
+  } else {
+    activeTouches.value = [...activeTouches.value.slice(-11), entry];
+  }
+  ensureTouchRaf();
+}
+
+function clearTouchMarkers(): void {
+  activeTouches.value = [];
+  if (touchRafId !== null) {
+    cancelAnimationFrame(touchRafId);
+    touchRafId = null;
+  }
+}
+
+function ensureTouchRaf(): void {
+  if (touchRafId !== null) return;
+  const step = (now: number) => {
+    animNowPerf.value = now;
+    const kept = activeTouches.value.filter((t) => {
+      if (t.phase === "down") {
+        // Failsafe expiry in case an up event is lost on reconnect.
+        return now - t.downPerf < 6500;
+      }
+      const ageMs = now - t.downPerf;
+      return ageMs < t.holdVisibleMs + TOUCH_FADE_MS;
+    });
+    activeTouches.value = kept;
+    if (kept.length > 0) {
+      touchRafId = requestAnimationFrame(step);
+    } else {
+      touchRafId = null;
+    }
+  };
+  touchRafId = requestAnimationFrame(step);
+}
+
+function touchOpacity(t: ActiveTouch): number {
+  if (t.phase === "down") return 1;
+  const age = animNowPerf.value - t.downPerf;
+  if (age <= t.holdVisibleMs) return 1;
+  const progress = Math.min(1, (age - t.holdVisibleMs) / TOUCH_FADE_MS);
+  return Math.max(0, 1 - progress * progress);
+}
+
+function touchElapsedMs(t: ActiveTouch): number {
+  if (t.phase === "down") {
+    return Math.max(0, Math.round(animNowPerf.value - t.downPerf));
+  }
+  return Math.max(0, Math.round(t.durationMs));
+}
+
+function touchRingScale(t: ActiveTouch): number {
+  const age = animNowPerf.value - t.downPerf;
+  if (t.phase === "down") {
+    if (t.kind === "long_press") {
+      return 1 + 0.14 * Math.sin(age / 90);
+    }
+    return 0.88 + Math.min(0.24, age / 250);
+  }
+  const fadeProgress = Math.min(1, Math.max(0, age - t.holdVisibleMs) / TOUCH_FADE_MS);
+  return 1 + fadeProgress * 0.65;
+}
+
+function touchPct(val: number, maxVal: number): number {
+  return Math.min(100, Math.max(0, (val / Math.max(1, maxVal)) * 100));
+}
+
+function touchRulerPct(t: ActiveTouch): number {
+  return Math.min(100, (touchElapsedMs(t) / RULER_SCALE_MS) * 100);
+}
+
+function touchBadgeText(t: ActiveTouch): string {
+  const ms = touchElapsedMs(t);
+  if (t.kind === "swipe") return `SWIPE · ${ms}ms`;
+  if (t.kind === "long_press") return `HOLD · ${ms}ms`;
+  return `TAP · ${ms}ms`;
+}
+
+function touchBadgeStyle(t: ActiveTouch) {
+  const x = t.kind === "swipe" && t.x2 !== null ? (t.x + t.x2) / 2 : t.x;
+  const y = t.kind === "swipe" && t.y2 !== null ? (t.y + t.y2) / 2 : t.y;
+  const xPct = touchPct(x, t.screenWidth);
+  const yPct = touchPct(y, t.screenHeight);
+  const alignLeft = xPct > 68;
+  const placeBelow = yPct < 14;
+  return {
+    left: `${xPct}%`,
+    top: `${yPct}%`,
+    transform: `translate(${alignLeft ? "calc(-100% - 14px)" : "14px"}, ${
+      placeBelow ? "14px" : "calc(-100% - 14px)"
+    })`,
+  };
+}
+
+function swipeDotPos(t: ActiveTouch) {
+  const x2 = t.x2 ?? t.x;
+  const y2 = t.y2 ?? t.y;
+  const dur = Math.max(120, t.durationMs || 280);
+  const ratio = t.phase === "down" ? Math.min(1, (animNowPerf.value - t.downPerf) / dur) : 1;
+  return {
+    x: t.x + (x2 - t.x) * ratio,
+    y: t.y + (y2 - t.y) * ratio,
+  };
+}
+
+function swipeArrowPoints(t: ActiveTouch): string {
+  const x2 = t.x2 ?? t.x;
+  const y2 = t.y2 ?? t.y;
+  const dx = x2 - t.x;
+  const dy = y2 - t.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return "";
+  const ux = dx / len;
+  const uy = dy / len;
+  const head = Math.max(14, Math.min(34, t.screenWidth * 0.032));
+  const wing = head * 0.52;
+  const bx = x2 - ux * head;
+  const by = y2 - uy * head;
+  const p1x = bx - uy * wing;
+  const p1y = by + ux * wing;
+  const p2x = bx + uy * wing;
+  const p2y = by - ux * wing;
+  return `${x2},${y2} ${p1x},${p1y} ${p2x},${p2y}`;
 }
 
 async function resolveApproval(decision: "allow" | "deny"): Promise<void> {
@@ -554,6 +747,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
   if (clockTimer !== null) clearInterval(clockTimer);
+  clearTouchMarkers();
   closeSockets();
   player?.destroy();
 });
@@ -589,7 +783,7 @@ onBeforeUnmount(() => {
             :class="{ blocked: vault.blocked, pending: !vault.blocked && !!activeApproval }"
           />
           <span>scrcpy-shield</span>
-          <span class="pill">{{ status?.version ?? "0.3.0" }}</span>
+          <span class="pill">{{ status?.version ?? "0.4.0" }}</span>
         </div>
         <div class="pill-row">
           <span v-if="status?.session?.virtual_display" class="pill isolated">
@@ -625,7 +819,8 @@ onBeforeUnmount(() => {
               RED-CROSSHAIR APPROVAL · {{ activeApproval.label ?? activeApproval.action }}
             </div>
             <div class="approval-meta">
-              ({{ activeApproval.x }}, {{ activeApproval.y }}) · {{ activeApproval.reason }} · Auto-DENY in
+              {{ activeApproval.serial ? `${activeApproval.serial} · ` : "" }}({{ activeApproval.x }},
+              {{ activeApproval.y }}) · {{ activeApproval.reason }} · Auto-DENY in
               {{ approvalRemainingSec }}s
             </div>
           </div>
@@ -658,6 +853,107 @@ onBeforeUnmount(() => {
               @click.stop="tapNode(node)"
             >
               <span class="ui-badge">[{{ node.id }}]</span>
+            </div>
+          </div>
+
+          <!-- Real-Time Touch Crosshair, Ripple Ring, Swipe Trajectory & Duration Ruler -->
+          <div
+            v-if="showTouchTrace && !vault.blocked && activeTouches.length > 0"
+            class="touch-layer"
+          >
+            <div
+              v-for="t in activeTouches"
+              :key="t.id"
+              class="touch-marker"
+              :class="[t.kind, t.phase]"
+              :style="{ opacity: touchOpacity(t) }"
+            >
+              <svg
+                v-if="t.kind === 'swipe' && t.x2 !== null && t.y2 !== null"
+                class="touch-swipe-svg"
+                :viewBox="`0 0 ${t.screenWidth} ${t.screenHeight}`"
+                preserveAspectRatio="xMidYMid meet"
+              >
+                <line
+                  class="touch-swipe-line-glow"
+                  :x1="t.x"
+                  :y1="t.y"
+                  :x2="t.x2"
+                  :y2="t.y2"
+                  :stroke-width="Math.max(8, t.screenWidth * 0.018)"
+                />
+                <line
+                  class="touch-swipe-line"
+                  :x1="t.x"
+                  :y1="t.y"
+                  :x2="t.x2"
+                  :y2="t.y2"
+                  :stroke-width="Math.max(3, t.screenWidth * 0.008)"
+                />
+                <polygon
+                  v-if="swipeArrowPoints(t)"
+                  class="touch-swipe-arrow"
+                  :points="swipeArrowPoints(t)"
+                />
+                <circle
+                  class="touch-swipe-start"
+                  :cx="t.x"
+                  :cy="t.y"
+                  :r="Math.max(6, t.screenWidth * 0.012)"
+                />
+                <circle
+                  class="touch-swipe-bead"
+                  :cx="swipeDotPos(t).x"
+                  :cy="swipeDotPos(t).y"
+                  :r="Math.max(8, t.screenWidth * 0.017)"
+                />
+              </svg>
+
+              <template v-else>
+                <div
+                  class="touch-cross-h"
+                  :style="{
+                    left: `${touchPct(t.x, t.screenWidth)}%`,
+                    top: `${touchPct(t.y, t.screenHeight)}%`,
+                  }"
+                />
+                <div
+                  class="touch-cross-v"
+                  :style="{
+                    left: `${touchPct(t.x, t.screenWidth)}%`,
+                    top: `${touchPct(t.y, t.screenHeight)}%`,
+                  }"
+                />
+                <div
+                  class="touch-ring"
+                  :class="{ hold: t.kind === 'long_press' }"
+                  :style="{
+                    left: `${touchPct(t.x, t.screenWidth)}%`,
+                    top: `${touchPct(t.y, t.screenHeight)}%`,
+                    transform: `translate(-50%, -50%) scale(${touchRingScale(t)})`,
+                  }"
+                />
+                <div
+                  class="touch-dot"
+                  :style="{
+                    left: `${touchPct(t.x, t.screenWidth)}%`,
+                    top: `${touchPct(t.y, t.screenHeight)}%`,
+                  }"
+                />
+              </template>
+
+              <div class="touch-pill" :style="touchBadgeStyle(t)">
+                <div class="touch-pill-head">
+                  <span>{{ touchBadgeText(t) }}</span>
+                  <span class="touch-pill-xy">({{ t.x }},{{ t.y }})</span>
+                </div>
+                <div class="touch-ruler-track">
+                  <div class="touch-ruler-fill" :style="{ width: `${touchRulerPct(t)}%` }" />
+                  <span class="touch-ruler-tick" style="left: 25%" />
+                  <span class="touch-ruler-tick" style="left: 50%" />
+                  <span class="touch-ruler-tick" style="left: 75%" />
+                </div>
+              </div>
             </div>
           </div>
 
@@ -717,6 +1013,20 @@ onBeforeUnmount(() => {
           }}</span>
           <span class="kv-k">Server</span>
           <span class="kv-v">scrcpy-server v{{ status?.session?.scrcpy_version ?? "5.2" }}</span>
+          <span class="kv-k">Allowlist</span>
+          <span class="kv-v">{{
+            (status?.allowed_serials?.length ?? 0) > 0
+              ? `Locked (${status?.allowed_serials?.length})`
+              : "Open (any)"
+          }}</span>
+          <span class="kv-k">Device Policy</span>
+          <span class="kv-v">{{
+            status?.active_device_policy?.read_only
+              ? "Read-Only"
+              : status?.active_device_policy?.has_override
+                ? `Scoped${status.active_device_policy.label ? ` · ${status.active_device_policy.label}` : ""}`
+                : "Default"
+          }}</span>
           <span class="kv-k">ONNX Slot</span>
           <span class="kv-v">{{ status?.scanner_model_id ?? "zzq980308/shield-onnx-bi" }}</span>
           <span class="kv-k">MCP Gateway</span>
@@ -728,14 +1038,21 @@ onBeforeUnmount(() => {
             <select v-model="selectedSerial" class="device-select" aria-label="Target Android device">
               <option v-if="devices.length === 0" value="">No ADB devices found</option>
               <option v-for="dev in devices" :key="dev.serial" :value="dev.serial">
-                {{ dev.serial }}{{ dev.model ? ` · ${dev.model}` : "" }} ({{ dev.state }})
+                {{ dev.serial }}{{ dev.model ? ` · ${dev.model}` : "" }} ({{ dev.state }}){{
+                  dev.allowed === false ? " [BLOCKED]" : dev.read_only ? " [RO]" : ""
+                }}
               </option>
             </select>
             <button type="button" title="Refresh ADB devices" @click="refreshDevices">↻</button>
             <button
               type="button"
               class="primary"
-              :disabled="switchingDevice || !selectedSerial || selectedSerial === status?.session?.serial"
+              :disabled="
+                switchingDevice ||
+                !selectedSerial ||
+                selectedSerial === status?.session?.serial ||
+                selectedDeviceObj?.allowed === false
+              "
               @click="switchSelectedDevice"
             >
               {{ switchingDevice ? "..." : "Switch" }}
@@ -765,6 +1082,9 @@ onBeforeUnmount(() => {
           </button>
           <button @click="showOverlay = !showOverlay">
             {{ showOverlay ? "Hide Boxes" : "Show Boxes" }}
+          </button>
+          <button @click="showTouchTrace = !showTouchTrace">
+            {{ showTouchTrace ? "Touch Trace: ON" : "Touch Trace: OFF" }}
           </button>
           <button class="warn" :disabled="vault.blocked" @click="triggerDemoCrosshair">
             Test Red Crosshair

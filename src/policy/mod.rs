@@ -2,11 +2,13 @@ pub mod approval;
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod device;
 pub mod uri;
 pub mod vault;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::time::Duration;
 
     use super::approval::{
@@ -14,9 +16,14 @@ mod tests {
     };
     use super::auth::{validate_bind_addr, BearerToken};
     use super::config::{merge_policy_into_args, parse_policy_toml, STARTER_POLICY_TOML};
+    use super::device::{
+        pick_device_from_list, validate_device_serial, DevicePolicyRegistry, DevicePolicySection,
+    };
     use super::uri::validate_open_url;
     use super::vault::{ForegroundApp, ProtectedAppVault, VaultBlockReason};
-    use crate::cli::ServeArgs;
+    use crate::adb::client::AdbDevice;
+    use crate::cli::{parse_args, Command, ServeArgs};
+    use crate::scrcpy::session::StreamConfig;
 
     #[test]
     fn loopback_bind_and_bearer_auth_invariants() {
@@ -120,6 +127,7 @@ mod tests {
 
         let safe_target = ActionTarget {
             action: "tap_node".to_string(),
+            serial: Some("LAB-01".to_string()),
             x: 100,
             y: 200,
             screen_width: 1080,
@@ -241,5 +249,146 @@ mod tests {
             override_args.virtual_display.as_deref(),
             Some("720x1280/160")
         );
+    }
+
+    #[test]
+    fn device_allowlist_and_per_device_policies_fail_closed() {
+        let devices = vec![
+            AdbDevice {
+                serial: "PERSONAL-MAIN".to_string(),
+                state: "device".to_string(),
+                model: Some("Pixel9".to_string()),
+                product: None,
+                device: None,
+            },
+            AdbDevice {
+                serial: "LAB-TEST-01".to_string(),
+                state: "device".to_string(),
+                model: Some("Pixel7".to_string()),
+                product: None,
+                device: None,
+            },
+        ];
+
+        // Unrestricted default picks first online device.
+        assert_eq!(
+            pick_device_from_list(&devices, None, None).unwrap().serial,
+            "PERSONAL-MAIN"
+        );
+
+        // With allowlist active, auto-selection skips the unauthorized personal phone.
+        let allowed = vec!["LAB-TEST-01".to_string()];
+        assert_eq!(
+            pick_device_from_list(&devices, None, Some(&allowed))
+                .unwrap()
+                .serial,
+            "LAB-TEST-01"
+        );
+        // Explicit unauthorized serial fails closed even before matching.
+        assert!(pick_device_from_list(&devices, Some("PERSONAL-MAIN"), Some(&allowed)).is_err());
+        assert!(pick_device_from_list(&[], Some("PERSONAL-MAIN"), Some(&allowed)).is_err());
+        // No matching online devices fails closed.
+        assert!(pick_device_from_list(&devices[..1], None, Some(&allowed)).is_err());
+
+        for bad in ["", "   ", "-s", "abc def", "a;id"] {
+            assert!(validate_device_serial(bad).is_err(), "expected err: {bad}");
+        }
+
+        let mut sections = BTreeMap::new();
+        sections.insert(
+            "LAB-TEST-01".to_string(),
+            DevicePolicySection {
+                label: Some("CI Phone".to_string()),
+                virtual_display: Some("720x1280/160".to_string()),
+                approval_timeout_secs: Some(12),
+                extra_protected_packages: vec!["com.corp.secret".to_string()],
+                approve_patterns: vec!["(?i)deploy".to_string()],
+                read_only: Some(true),
+                ..DevicePolicySection::default()
+            },
+        );
+        let registry = DevicePolicyRegistry::new(
+            &allowed,
+            &sections,
+            &["com.base.vault".to_string()],
+            ProtectedAppVault::new(&["com.base.vault".to_string()]),
+            ApprovalGate::new(Duration::from_secs(30)),
+            StreamConfig::default(),
+            0,
+            30,
+        )
+        .expect("build registry");
+
+        assert!(registry.is_allowed("LAB-TEST-01"));
+        assert!(!registry.is_allowed("PERSONAL-MAIN"));
+        assert!(!registry.is_allowed(""));
+        assert!(registry.check_allowed("PERSONAL-MAIN").is_err());
+
+        let bound = registry.binding_for("LAB-TEST-01");
+        assert!(bound.has_override);
+        assert!(bound.read_only);
+        assert_eq!(bound.label.as_deref(), Some("CI Phone"));
+        assert_eq!(bound.approval_timeout_secs, 12);
+        assert_eq!(
+            bound.stream_config.virtual_display.as_deref(),
+            Some("720x1280/160")
+        );
+        assert!(
+            bound
+                .vault
+                .evaluate(Some(&ForegroundApp {
+                    package: "com.corp.secret".to_string(),
+                    activity: None,
+                }))
+                .blocked
+        );
+        assert!(
+            bound
+                .vault
+                .evaluate(Some(&ForegroundApp {
+                    package: "com.base.vault".to_string(),
+                    activity: None,
+                }))
+                .blocked
+        );
+        assert!(matches!(
+            bound.approval_gate.classify(&ActionTarget {
+                action: "tap_node".to_string(),
+                serial: Some("LAB-TEST-01".to_string()),
+                x: 10,
+                y: 20,
+                screen_width: 720,
+                screen_height: 1280,
+                bounds: None,
+                label: Some("Deploy Staging".to_string()),
+                resource_id: None,
+                raw_coordinate_tap: false,
+                force_approval: false,
+            }),
+            RiskVerdict::RequireApproval { .. }
+        ));
+
+        // CLI --allow-serial overrides policy.toml allowed_serials.
+        let parsed = parse_policy_toml(
+            r#"
+            allowed_serials = ["LAB-TEST-01"]
+            [devices."LAB-TEST-01"]
+            read_only = true
+            "#,
+        )
+        .expect("parse device policy toml");
+        assert_eq!(parsed.allowed_serials, vec!["LAB-TEST-01"]);
+        assert_eq!(parsed.devices["LAB-TEST-01"].read_only, Some(true));
+
+        let mut inherited = ServeArgs::default();
+        merge_policy_into_args(&parsed, &mut inherited);
+        assert_eq!(inherited.allowed_serials, vec!["LAB-TEST-01"]);
+
+        let cmd = parse_args(["mcp", "--allow-serial", "OVERRIDE-01"]).expect("parse cli");
+        let Command::Mcp(mut mcp_args) = cmd else {
+            panic!("expected mcp command");
+        };
+        merge_policy_into_args(&parsed, &mut mcp_args.serve);
+        assert_eq!(mcp_args.serve.allowed_serials, vec!["OVERRIDE-01"]);
     }
 }

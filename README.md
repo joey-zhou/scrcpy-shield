@@ -23,7 +23,7 @@ English | [简体中文](./README_CN.md)
 
 > **Community Tool Notice**: `scrcpy-shield` is an **independent open-source security gateway and browser HUD** built to interoperate with [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) and Model Context Protocol (MCP) mobile agent workflows (not affiliated with or endorsed by Genymobile).
 
-> **What's New in `v0.3.0` — Background Virtual Display Mode (`scrcpy v5.2`)**: Run AI agents off your physical main screen inside a disposable virtual display (`--virtual-display 1080x1920/240 --start-app com.example.app`, optional `--vd-desktop-mode`, `vd_destroy_content=true`)—never stealing focus or leaking personal notifications. Includes verified `scrcpy-server-v5.2` (with legacy `v3.1` fallback), the 11th MCP tool `launch_isolated_app`, `scrcpy-shield pair <host:port> <code>`, the HUD **Virtual Display Isolated** badge, and one-click Audit JSON export.
+> **What's New in `v0.4.0` — Live Touch Trace Overlay (`mobile-mcp#600`) & Multi-Device Allowlist Lock**: Real-time WebCodecs HUD renders fading red crosshairs, expanding touch rings (pulsing amber for `duration_ms >= 400` long presses), SVG swipe trajectories with arrowheads, and a live millisecond duration ruler (`>=250ms` minimum display window)—no Android "Show taps" toggle required. New `--allow-serial` / `allowed_serials`, `[devices."<serial>"]` policy overrides (including `read_only = true`), and optional MCP `device_serial` pinning prevent AI agents from touching unauthorized devices fail-closed. See [CHANGELOG.md](./CHANGELOG.md).
 
 ## Live Demo: 60fps WebCodecs HUD, Red-Crosshair Approval & Protected App Vault
 
@@ -46,6 +46,8 @@ Connecting AI coding and automation agents (**Claude Code, Cursor, OpenCode, Cod
 
 | Dimension | Raw ADB / Generic Mobile MCP | `scrcpy-shield` |
 |---|---|---|
+| **Live Touch Trace & Duration** | Relies on Android "Show taps" (broken for synthetic input) | **HUD red crosshair, touch ring, SVG swipe arrow & live ms duration ruler (`>=250ms` window)** |
+| **Multi-Device Isolation** | Easy to send taps to the wrong plugged-in phone | **Fail-closed `--allow-serial` / `allowed_serials`, `[devices."<serial>"]` overrides & MCP `device_serial` lock** |
 | **Background Virtual Display Mode** | Hijacks main screen & exposes notifications | **Isolated `scrcpy v5.2` virtual display (`--virtual-display` + `--start-app` + `vd_destroy_content=true`, optional `--vd-desktop-mode`)** |
 | **Network Exposure** | Often binds open ports without auth | **Forced `127.0.0.1` loopback default + mandatory 32-byte Bearer Token** |
 | **Sensitive Apps (Bank / 2FA / Pay)** | Full pixels sent to cloud LLMs | **Protected App Vault (44 default rules): fail-closed blackout + hard tap block** |
@@ -149,6 +151,9 @@ scrcpy-shield doctor --download
 # Background Virtual Display Mode: isolate the AI agent from your main screen & notifications
 scrcpy-shield serve --virtual-display 1080x1920/240 --start-app com.example.app
 
+# Enterprise multi-device lock: allow only the dedicated lab phone (fail-closed for other serials)
+scrcpy-shield serve --allow-serial LAB-PIXEL-01
+
 # Optional Android 17 desktop mode on virtual display (scrcpy v5.2)
 scrcpy-shield serve --virtual-display 1920x1080/240 --start-app com.example.app --vd-desktop-mode
 
@@ -192,9 +197,9 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 | `launch_isolated_app` | Launch an app inside a background virtual display (`new_display`, `vd_destroy_content=true`, optional `--vd-desktop-mode`) | Strict package/spec validation + Vault pre-check + isolated `display_id` scoping |
 | `get_ui_tree` | Pruned numbered accessibility tree `[1] Label (x,y,w,h)` + HUD green box overlay | Fail-closed Vault block + `<1ms`/ONNX redaction + display-isolation guard (never leaks Display 0) |
 | `screenshot_crop` | On-demand cropped PNG by `node_id` or `(x,y,w,h)` | Display-scoped `screencap -d` in virtual display mode + blank placeholder when Vault active |
-| `tap_node` | Tap numbered UI node by `node_id` | Live Vault + Red-Crosshair Approval Gate + Post-approval TOCTOU re-check |
-| `tap_xy` | Tap raw video coordinates `(x, y)` | Always requires Red-Crosshair Approval (`Space` Allow / `Esc` Deny / 30s DENY) |
-| `swipe` | Smooth interpolated touch swipe (`x1, y1, x2, y2, duration_ms`) | Live Vault check |
+| `tap_node` | Tap (or long-press with `duration_ms >= 400`) numbered UI node by `node_id` | Live Vault + Red-Crosshair Approval Gate + TOCTOU re-check + live HUD touch/ms overlay |
+| `tap_xy` | Tap (or long-press with `duration_ms >= 400`) raw video coordinates `(x, y)` | Always requires Red-Crosshair Approval (`Space` Allow / `Esc` Deny / 30s DENY) + live HUD touch/ms overlay |
+| `swipe` | Smooth interpolated touch swipe (`x1, y1, x2, y2, duration_ms`) | Live Vault check + SVG swipe trajectory & ms ruler on HUD |
 | `type_text` | Inject UTF-8 text (`<=300` bytes) over `scrcpy` binary control channel | Live Vault check |
 | `press_key` | Press Android key by name (`home`, `back`, `enter`, `recents`, ...) or keycode | Live Vault check |
 | `open_url` | Open URL via Android `VIEW` intent | Strict `http://` & `https://` allowlist (blocks `tel:`, `sms:`, `file:`, `content:`, `intent:`, USSD, shell metachars) |
@@ -207,7 +212,7 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 - **Fail-Closed Protected App Vault (44 Built-In Rules)**: Continuously monitors live active display focus (`dumpsys window displays`, ignoring stale `LAST ANR` snapshots). Banking, Alipay, WeChat Pay activities, 2FA authenticators, password managers, System Settings, permission dialogs, and unknown foreground states instantaneously blank the stream and hard-block all control calls. Add custom prefixes via `--protect <pkg>`.
 - **Red-Crosshair Human-in-the-Loop Gate**: Sensitive labels/IDs (or custom `--approve-pattern <REGEX>`) suspend MCP calls and flash a red crosshair + countdown bar on the 60fps HUD. `Space` allows once; `Esc`, channel drop, or timeout always resolves as `DENY`.
 - **On-Screen Prompt-Injection Guard**: Strips invisible Unicode Tag/BiDi smuggling and override phrases in `<1ms`, with an offline `scrcpy-shield demo-scan` playground ([examples/demo-screen-injection](./examples/demo-screen-injection/)) and a ready-to-run loopback-only ONNX sidecar ([examples/shield_sidecar.py](./examples/shield_sidecar.py) serving [`zzq980308/shield-onnx-bi`](https://huggingface.co/zzq980308/shield-onnx-bi)).
-- **Persistent Policy Config (`~/.scrcpy-shield/policy.toml`)**: Run `scrcpy-shield init-policy` once to persist extra protected packages, approval regexes, approval timeout, and local ONNX sidecar settings across `serve`, `mcp`, and `doctor`.
+- **Persistent Policy Config (`~/.scrcpy-shield/policy.toml`)**: Run `scrcpy-shield init-policy` once to persist `allowed_serials`, per-device `[devices."<serial>"]` overrides (`read_only`, `virtual_display`, `extra_protected_packages`, `approve_patterns`, `approval_timeout_secs`), global rules, and local ONNX sidecar settings across `serve`, `mcp`, and `doctor`.
 
 ---
 
@@ -222,7 +227,7 @@ Point any HTTP MCP client at `http://127.0.0.1:7788/mcp` with header `Authorizat
 
 ## MCP Registries & Inspector
 
-- **Official MCP Registry**: `io.github.joey-zhou/scrcpy-shield` (OCI container `ghcr.io/joey-zhou/scrcpy-shield`)
+- **Official MCP Registry**: `io.github.joey-zhou/scrcpy-shield` (OCI container `ghcr.io/joey-zhou/scrcpy-shield:0.4.0`)
 - **Glama MCP Servers Directory**: Browse [`joey-zhou/scrcpy-shield`](https://glama.ai/mcp/servers/joey-zhou/scrcpy-shield) on [Glama MCP Servers](https://glama.ai/mcp/servers) to inspect its 11 MCP tools, check its quality score, or test tool schemas online with [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---

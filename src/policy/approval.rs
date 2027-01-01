@@ -57,6 +57,7 @@ pub struct TargetBounds {
 #[derive(Debug, Clone, Serialize)]
 pub struct ActionTarget {
     pub action: String,
+    pub serial: Option<String>,
     pub x: i32,
     pub y: i32,
     pub screen_width: u16,
@@ -93,6 +94,7 @@ pub enum ApprovalStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct PendingApprovalView {
     pub id: String,
+    pub serial: Option<String>,
     pub action: String,
     pub x: i32,
     pub y: i32,
@@ -178,6 +180,41 @@ impl ApprovalGate {
         self.events.subscribe()
     }
 
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub fn custom_pattern_count(&self) -> usize {
+        self.custom_patterns.len()
+    }
+
+    /// Derives a per-device gate sharing the same pending map and broadcast stream so HUD
+    /// subscriptions and `/api/approvals/{id}` stay unified across device switches.
+    pub fn derive_scoped(
+        &self,
+        timeout: Duration,
+        extra_patterns: &[String],
+    ) -> Result<Self, String> {
+        let mut merged = (*self.custom_patterns).clone();
+        for raw in extra_patterns {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let re = Regex::new(trimmed)
+                .map_err(|e| format!("invalid device approve_pattern regex '{trimmed}': {e}"))?;
+            merged.push((trimmed.to_string(), re));
+        }
+
+        Ok(Self {
+            timeout,
+            custom_patterns: Arc::new(merged),
+            counter: self.counter.clone(),
+            pending: self.pending.clone(),
+            events: self.events.clone(),
+        })
+    }
+
     pub fn classify(&self, target: &ActionTarget) -> RiskVerdict {
         if target.force_approval {
             return RiskVerdict::RequireApproval {
@@ -220,6 +257,7 @@ impl ApprovalGate {
 
         let view = PendingApprovalView {
             id: id.clone(),
+            serial: target.serial.clone(),
             action: target.action.clone(),
             x: target.x,
             y: target.y,

@@ -55,36 +55,25 @@ impl AdbClient {
     }
 
     pub async fn resolve_device(&self, requested: Option<&str>) -> Result<AdbDevice, String> {
-        let devices = self.list_devices().await?;
-        if devices.is_empty() {
-            return Err(
-                "no Android devices detected via ADB; connect a phone with USB Debugging enabled"
-                    .to_string(),
-            );
-        }
+        self.resolve_device_with_allowlist(requested, None).await
+    }
 
-        if let Some(target) = requested {
-            let found = devices
-                .iter()
-                .find(|d| d.serial == target)
-                .cloned()
-                .ok_or_else(|| format!("requested ADB serial '{target}' not found"))?;
-            if found.state != "device" {
+    pub async fn resolve_device_with_allowlist(
+        &self,
+        requested: Option<&str>,
+        allowed: Option<&[String]>,
+    ) -> Result<AdbDevice, String> {
+        // Check explicit allowlist before invoking ADB so disallowed serials fail closed even if offline.
+        if let (Some(target), Some(list)) = (requested, allowed) {
+            let trimmed = target.trim();
+            if !list.iter().any(|s| s == trimmed) {
                 return Err(format!(
-                    "device '{}' is in state '{}' (expected 'device'; check USB authorization)",
-                    found.serial, found.state
+                    "device serial '{trimmed}' is not in allowed_serials whitelist (fail-closed)"
                 ));
             }
-            return Ok(found);
         }
-
-        devices
-            .into_iter()
-            .find(|d| d.state == "device")
-            .ok_or_else(|| {
-                "no online Android device in 'device' state (check USB Debugging prompt on phone)"
-                    .to_string()
-            })
+        let devices = self.list_devices().await?;
+        crate::policy::device::pick_device_from_list(&devices, requested, allowed)
     }
 
     pub async fn push_file(

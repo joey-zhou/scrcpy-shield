@@ -188,6 +188,7 @@ pub fn parse_and_prune_ui_tree_scoped(
 
         let target = ActionTarget {
             action: "tap_node".to_string(),
+            serial: None,
             x: center_x,
             y: center_y,
             screen_width,

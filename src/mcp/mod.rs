@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use crate::adb::screenshot::CropRegion;
 use crate::cli::VERSION;
 use crate::server::actions::{
-    parse_android_key, LaunchIsolatedAppParams, ScreenshotCropParams, TapParams,
+    parse_android_key, LaunchIsolatedAppParams, ScreenshotCropParams, SwipeParams, TapParams,
 };
 use crate::server::AppState;
 
@@ -163,7 +163,7 @@ pub async fn handle_jsonrpc_request(
                         "name": "scrcpy-shield",
                         "version": VERSION
                     },
-                    "instructions": "Security-firewalled Android MCP gateway over scrcpy. Prefer `get_ui_tree` + `tap_node` over full screenshots to save ~85% vision tokens. Protected banking/payment/2FA/settings apps are automatically blanked and blocked (fail-closed); sensitive clicks pause for human red-crosshair approval (Space/Esc)."
+                    "instructions": "Security-firewalled Android MCP gateway over scrcpy. Prefer `get_ui_tree` + `tap_node` over full screenshots to save ~85% vision tokens. Protected banking/payment/2FA/settings apps are automatically blanked and blocked (fail-closed); sensitive clicks pause for human red-crosshair approval (Space/Esc). Optional `device_serial` pins actions to an allowlisted phone (fail-closed on mismatch or unauthorized serial), and `duration_ms` >= 400 triggers long-press with live HUD touch trajectory & ms ruler visualization."
                 }),
             ))
         }
@@ -234,7 +234,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "description": "Capture and prune the current Android accessibility hierarchy into compact sequential numbered nodes `[1] Label (x,y,w,h)` scaled to scrcpy video coordinates (reducing vision token usage by ~68%-85%), overlay green numbered boxes on the live 60fps HUD, and redact any detected on-screen prompt injections. Fails closed with `PROTECTED_APP_ACTIVE` when a protected banking/payment/2FA/settings app or unknown foreground window is active.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
+                    }
+                },
                 "additionalProperties": false
             }
         }),
@@ -282,6 +288,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "maximum": 1280,
                         "default": 640,
                         "description": "Maximum pixel dimension (longest side) of the returned PNG; larger crops are downscaled proportionally."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "additionalProperties": false
@@ -289,7 +300,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "tap_node",
-            "description": "Tap the center of a numbered UI element from the latest `get_ui_tree` call by `node_id` via the scrcpy binary touch channel. Enforces live Protected App Vault checks before and after approval; targets matching sensitive keywords (Pay/Send/Delete/Install/Grant) or custom `--approve-pattern` regexes suspend for interactive red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY).",
+            "description": "Tap (or long-press with `duration_ms >= 400`) the center of a numbered UI element from the latest `get_ui_tree` call by `node_id` via the scrcpy binary touch channel. Enforces live Protected App Vault checks before and after approval; targets matching sensitive keywords (Pay/Send/Delete/Install/Grant) or custom `--approve-pattern` regexes suspend for interactive red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY). Broadcasts live touch crosshair/duration telemetry to the HUD.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -298,10 +309,21 @@ pub fn tool_definitions() -> Vec<Value> {
                         "minimum": 1,
                         "description": "1-based sequential node ID from the most recent `get_ui_tree` response."
                     },
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 20,
+                        "maximum": 5000,
+                        "description": "Optional press hold duration in milliseconds (default ~35ms tap; >= 400ms performs a long press)."
+                    },
                     "force_approval": {
                         "type": "boolean",
                         "default": false,
                         "description": "When true, always pause for human red-crosshair approval on the browser HUD even if the node label appears benign."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["node_id"],
@@ -310,7 +332,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "tap_xy",
-            "description": "Tap explicit `(x, y)` coordinates in scrcpy video space when an element is not represented in `get_ui_tree` (e.g. canvas or game UI). Because untargeted coordinate taps bypass semantic label verification, every `tap_xy` call suspends for live red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY) and is hard-blocked inside protected apps.",
+            "description": "Tap (or long-press with `duration_ms >= 400`) explicit `(x, y)` coordinates in scrcpy video space when an element is not represented in `get_ui_tree` (e.g. canvas or game UI). Because untargeted coordinate taps bypass semantic label verification, every `tap_xy` call suspends for live red-crosshair browser approval (`Space` Allow / `Esc` Deny / timeout DENY) and is hard-blocked inside protected apps. Broadcasts live touch crosshair/duration telemetry to the HUD.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -324,10 +346,21 @@ pub fn tool_definitions() -> Vec<Value> {
                         "minimum": 0,
                         "description": "Vertical tap coordinate in scrcpy video pixels (0 is top edge; see video dimensions returned by `get_ui_tree`)."
                     },
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 20,
+                        "maximum": 5000,
+                        "description": "Optional press hold duration in milliseconds (default ~35ms tap; >= 400ms performs a long press)."
+                    },
                     "label": {
                         "type": "string",
                         "maxLength": 120,
                         "description": "Short human-readable explanation of what this tap intends to click, displayed on the browser HUD red-crosshair approval banner."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["x", "y"],
@@ -336,7 +369,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "swipe",
-            "description": "Perform a smooth linear-interpolated touch swipe gesture from `(x1, y1)` to `(x2, y2)` in scrcpy video coordinate space (for scrolling lists, dismissing sheets, or paging carousels). Blocked fail-closed whenever a protected app is in the foreground.",
+            "description": "Perform a smooth linear-interpolated touch swipe gesture from `(x1, y1)` to `(x2, y2)` in scrcpy video coordinate space (for scrolling lists, dismissing sheets, or paging carousels) while streaming the live swipe trajectory and duration ruler to the HUD. Blocked fail-closed whenever a protected app is in the foreground.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -366,6 +399,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "maximum": 3000,
                         "default": 280,
                         "description": "Total swipe duration in milliseconds; shorter values produce faster flings and longer values produce controlled drags."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["x1", "y1", "x2", "y2"],
@@ -383,6 +421,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "minLength": 1,
                         "maxLength": 300,
                         "description": "UTF-8 string to type into the focused Android text field (maximum 300 bytes per scrcpy protocol limit)."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["text"],
@@ -397,6 +440,11 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "key": {
                         "description": "Friendly Android key name (`home`, `back`, `enter`, `delete`, `recents`, `volume_up`, `volume_down`, `power`) or numeric `KeyEvent.KEYCODE_*` integer (e.g. `4` for BACK, `3` for HOME, `66` for ENTER)."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["key"],
@@ -414,6 +462,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "minLength": 8,
                         "maxLength": 2048,
                         "description": "Absolute `http://` or `https://` URL to open on the Android device (non-HTTP schemes and whitespace/shell characters are rejected)."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["url"],
@@ -447,6 +500,11 @@ pub fn tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "default": false,
                         "description": "Force-stop the target app before starting it inside the virtual display."
+                    },
+                    "device_serial": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Optional ADB serial lock; fails closed if unauthorized or mismatched with the active session."
                     }
                 },
                 "required": ["package"],
@@ -457,12 +515,19 @@ pub fn tool_definitions() -> Vec<Value> {
 }
 
 async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
+    let device_serial = args
+        .get("device_serial")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     match name {
         "list_devices" => match state.action_list_devices().await {
             Ok(devices) => {
                 let active_serial = state.active_session().await.map(|s| s.serial().to_string());
                 let payload = json!({
                     "active_serial": active_serial,
+                    "allowed_serials": state.device_policy.allowlist_vec(),
                     "devices": devices,
                 });
                 tool_text_ok(serde_json::to_string_pretty(&payload).unwrap_or_default())
@@ -509,7 +574,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 Err(err) => tool_error(err.code, &err.message),
             }
         }
-        "get_ui_tree" => match state.action_get_ui_tree("mcp").await {
+        "get_ui_tree" => match state.action_get_ui_tree("mcp", device_serial).await {
             Ok(tree) => {
                 let (w, h) = match state.active_session().await {
                     Some(s) => s.video_dimensions().await,
@@ -585,6 +650,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 .action_screenshot_crop(
                     "mcp",
                     ScreenshotCropParams {
+                        device_serial: device_serial.map(String::from),
                         node_id,
                         region,
                         padding,
@@ -627,6 +693,10 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             else {
                 return tool_error("INVALID_PARAMS", "required positive integer `node_id`");
             };
+            let duration_ms = args
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
             let force_approval = args
                 .get("force_approval")
                 .and_then(Value::as_bool)
@@ -635,20 +705,23 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 .action_tap(
                     "mcp",
                     TapParams {
+                        device_serial: device_serial.map(String::from),
                         node_id: Some(node_id),
                         x: None,
                         y: None,
                         label: None,
+                        duration_ms,
                         force_approval,
                     },
                 )
                 .await
             {
                 Ok(out) => tool_text_ok(format!(
-                    "Tapped {} at ({}, {}) {}{}",
+                    "Executed {} at ({}, {}) ({}ms) {}{}",
                     out.action,
                     out.x,
                     out.y,
+                    out.duration_ms,
                     out.label.as_deref().unwrap_or(""),
                     out.approval_id
                         .as_deref()
@@ -665,24 +738,32 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             ) else {
                 return tool_error("INVALID_PARAMS", "required integer coordinates `x` and `y`");
             };
+            let duration_ms = args
+                .get("duration_ms")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
             let label = args.get("label").and_then(Value::as_str).map(String::from);
             match state
                 .action_tap(
                     "mcp",
                     TapParams {
+                        device_serial: device_serial.map(String::from),
                         node_id: None,
                         x: Some(x as i32),
                         y: Some(y as i32),
                         label,
+                        duration_ms,
                         force_approval: false,
                     },
                 )
                 .await
             {
                 Ok(out) => tool_text_ok(format!(
-                    "Tapped ({}, {}){}",
+                    "Executed {} at ({}, {}) ({}ms){}",
+                    out.action,
                     out.x,
                     out.y,
+                    out.duration_ms,
                     out.approval_id
                         .as_deref()
                         .map(|id| format!(" [approved: {id}]"))
@@ -707,15 +788,21 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             match state
                 .action_swipe(
                     "mcp",
-                    x1 as i32,
-                    y1 as i32,
-                    x2 as i32,
-                    y2 as i32,
-                    duration_ms,
+                    SwipeParams {
+                        device_serial: device_serial.map(String::from),
+                        x1: x1 as i32,
+                        y1: y1 as i32,
+                        x2: x2 as i32,
+                        y2: y2 as i32,
+                        duration_ms,
+                    },
                 )
                 .await
             {
-                Ok(ms) => tool_text_ok(format!("Swiped ({x1},{y1}) -> ({x2},{y2}) in {ms}ms")),
+                Ok(out) => tool_text_ok(format!(
+                    "Swiped ({x1},{y1}) -> ({x2},{y2}) in {}ms",
+                    out.duration_ms
+                )),
                 Err(err) => tool_error(err.code, &err.message),
             }
         }
@@ -723,7 +810,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             let Some(text) = args.get("text").and_then(Value::as_str) else {
                 return tool_error("INVALID_PARAMS", "required string `text`");
             };
-            match state.action_type_text("mcp", text).await {
+            match state.action_type_text("mcp", device_serial, text).await {
                 Ok(()) => tool_text_ok(format!("Typed {} bytes of text", text.len())),
                 Err(err) => tool_error(err.code, &err.message),
             }
@@ -736,7 +823,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 Ok(code) => code,
                 Err(msg) => return tool_error("INVALID_PARAMS", &msg),
             };
-            match state.action_press_key("mcp", keycode).await {
+            match state.action_press_key("mcp", device_serial, keycode).await {
                 Ok(()) => tool_text_ok(format!("Pressed Android keycode {keycode}")),
                 Err(err) => tool_error(err.code, &err.message),
             }
@@ -745,7 +832,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
             let Some(url) = args.get("url").and_then(Value::as_str) else {
                 return tool_error("INVALID_PARAMS", "required string `url`");
             };
-            match state.action_open_url("mcp", url).await {
+            match state.action_open_url("mcp", device_serial, url).await {
                 Ok(validated) => tool_text_ok(format!("Opened {validated}")),
                 Err(err) => tool_error(err.code, &err.message),
             }
@@ -767,6 +854,7 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Value {
                 .action_launch_isolated_app(
                     "mcp",
                     LaunchIsolatedAppParams {
+                        device_serial: device_serial.map(String::from),
                         package: package.to_string(),
                         virtual_display,
                         vd_desktop_mode,
@@ -823,35 +911,53 @@ mod tests {
     use crate::policy::approval::ApprovalGate;
     use crate::policy::audit::AuditLog;
     use crate::policy::auth::BearerToken;
+    use crate::policy::device::DevicePolicyRegistry;
     use crate::policy::vault::ProtectedAppVault;
     use crate::scanner::ScreenInjectionScanner;
     use crate::scrcpy::session::StreamConfig;
     use crate::server::actions::parse_android_key;
     use crate::server::AppState;
 
-    fn test_state() -> AppState {
+    fn test_state(allowed_serials: &[String]) -> AppState {
         let (ui_tree_events, _) = broadcast::channel(8);
         let (session_events, _) = broadcast::channel(8);
+        let (touch_events, _) = broadcast::channel(16);
+        let vault = ProtectedAppVault::new(&[]);
+        let approval_gate = ApprovalGate::new(Duration::from_secs(30));
+        let stream_config = StreamConfig::default();
+        let device_policy = DevicePolicyRegistry::new(
+            allowed_serials,
+            &std::collections::BTreeMap::new(),
+            &[],
+            vault.clone(),
+            approval_gate.clone(),
+            stream_config.clone(),
+            0,
+            30,
+        )
+        .expect("device policy");
         AppState {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7788),
             token: BearerToken::generate().expect("token"),
-            vault: ProtectedAppVault::new(&[]),
-            approval_gate: ApprovalGate::new(Duration::from_secs(30)),
+            vault,
+            approval_gate,
+            device_policy,
             audit: AuditLog::new(),
             scanner: Arc::new(ScreenInjectionScanner::default()),
-            stream_config: StreamConfig::default(),
+            stream_config,
             scrcpy_server_override: None,
             auto_download_server: false,
             session: Arc::new(RwLock::new(None)),
             latest_ui_tree: Arc::new(RwLock::new(None)),
             ui_tree_events,
             session_events,
+            touch_events,
         }
     }
 
     #[tokio::test]
     async fn mcp_protocol_exposes_eleven_tools_and_enforces_guards() {
-        let state = test_state();
+        let state = test_state(&[]);
 
         let init = handle_jsonrpc_request(
             &state,
@@ -1004,5 +1110,37 @@ mod tests {
         assert_eq!(parse_android_key(&json!("home")).unwrap(), 3);
         assert_eq!(parse_android_key(&json!(66)).unwrap(), 66);
         assert!(parse_android_key(&json!("invalid_key")).is_err());
+
+        // Serial allowlist blocks unauthorized targets before touching ADB or sessions.
+        let locked = test_state(&["LAB-ALLOWED-01".to_string()]);
+        for (tool, arguments) in [
+            ("select_device", json!({ "serial": "PERSONAL-MAIN" })),
+            ("get_ui_tree", json!({ "device_serial": "PERSONAL-MAIN" })),
+            (
+                "tap_xy",
+                json!({ "x": 100, "y": 200, "device_serial": "PERSONAL-MAIN" }),
+            ),
+        ] {
+            let blocked = handle_jsonrpc_request(
+                &locked,
+                JsonRpcRequest {
+                    jsonrpc: "2.0".to_string(),
+                    id: Some(json!(9)),
+                    method: "tools/call".to_string(),
+                    params: json!({ "name": tool, "arguments": arguments }),
+                },
+            )
+            .await
+            .expect("blocked serial response");
+            let res = blocked.result.unwrap();
+            assert_eq!(res["isError"], true, "tool={tool}");
+            assert!(
+                res["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("DEVICE_SERIAL_NOT_ALLOWED"),
+                "tool={tool}"
+            );
+        }
     }
 }

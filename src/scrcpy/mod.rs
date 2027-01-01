@@ -13,6 +13,9 @@ mod tests {
         PACKET_FLAG_KEY_FRAME, POINTER_ID_GENERIC_FINGER, V5_PACKET_FLAG_CONFIG,
         V5_PACKET_FLAG_KEY_FRAME, V5_PACKET_FLAG_SESSION, WS_FRAME_VIDEO, WS_VIDEO_FLAG_KEY_FRAME,
     };
+    use super::session::{
+        normalize_tap_duration_ms, TouchKind, TouchPhase, TouchVisualEvent, MIN_TOUCH_DISPLAY_MS,
+    };
     use crate::adb::server_jar::ScrcpyProtocolVersion;
 
     #[test]
@@ -157,5 +160,76 @@ mod tests {
             }
             ParsedStreamPacket::Session { .. } => panic!("expected key frame"),
         }
+    }
+
+    #[test]
+    fn touch_visual_event_classifies_duration_and_enforces_min_display_window() {
+        assert_eq!(normalize_tap_duration_ms(None), (35, TouchKind::Tap));
+        assert_eq!(normalize_tap_duration_ms(Some(5)), (20, TouchKind::Tap));
+        assert_eq!(
+            normalize_tap_duration_ms(Some(650)),
+            (650, TouchKind::LongPress)
+        );
+        assert_eq!(
+            normalize_tap_duration_ms(Some(99_000)),
+            (5_000, TouchKind::LongPress)
+        );
+
+        let down = TouchVisualEvent::tap_down(
+            "t-1".to_string(),
+            "mcp",
+            "LAB-01",
+            TouchKind::Tap,
+            360,
+            640,
+            720,
+            1280,
+            35,
+            1_000,
+            Some("Send".to_string()),
+        );
+        assert_eq!(down.phase, TouchPhase::Down);
+        assert_eq!(down.hold_visible_ms, MIN_TOUCH_DISPLAY_MS);
+
+        let short_up = down.finish(1_000, 1_038);
+        assert_eq!(short_up.phase, TouchPhase::Up);
+        assert_eq!(short_up.duration_ms, 38);
+        assert_eq!(short_up.hold_visible_ms, MIN_TOUCH_DISPLAY_MS);
+
+        let long_up = TouchVisualEvent::tap_down(
+            "t-2".to_string(),
+            "mcp",
+            "LAB-01",
+            TouchKind::LongPress,
+            100,
+            200,
+            720,
+            1280,
+            600,
+            2_000,
+            None,
+        )
+        .finish(2_000, 2_615);
+        assert_eq!(long_up.duration_ms, 615);
+        assert_eq!(long_up.hold_visible_ms, 615);
+
+        let swipe_up = TouchVisualEvent::swipe_down(
+            "t-3".to_string(),
+            "mcp",
+            "LAB-01",
+            360,
+            1000,
+            360,
+            300,
+            720,
+            1280,
+            280,
+            3_000,
+        )
+        .finish(3_000, 3_310);
+        assert_eq!(swipe_up.kind, TouchKind::Swipe);
+        assert_eq!((swipe_up.x2, swipe_up.y2), (Some(360), Some(300)));
+        assert_eq!(swipe_up.duration_ms, 310);
+        assert_eq!(swipe_up.hold_visible_ms, 310);
     }
 }

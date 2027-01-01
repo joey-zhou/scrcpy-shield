@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::cli::ServeArgs;
+use crate::policy::device::DevicePolicySection;
 use crate::scanner::{DEFAULT_ONNX_ENDPOINT, DEFAULT_ONNX_THRESHOLD, DEFAULT_ONNX_TIMEOUT_MS};
 
 pub const STARTER_POLICY_TOML: &str = r#"# scrcpy-shield policy configuration (~/.scrcpy-shield/policy.toml)
@@ -33,6 +35,18 @@ approve_patterns = [
     # "(?i)wire|export_key|导出私钥",
 ]
 
+# Multi-device Fail-Closed serial allowlist (empty = allow any connected device).
+# allowed_serials = ["LAB-PIXEL-01", "192.168.1.50:5555"]
+
+# Per-device policy overrides keyed by exact ADB serial.
+# [devices."LAB-PIXEL-01"]
+# label = "CI Test Pixel"
+# virtual_display = "1080x1920/240"
+# approval_timeout_secs = 20
+# extra_protected_packages = ["com.corp.internal"]
+# approve_patterns = ["(?i)deploy|publish"]
+# read_only = false
+
 [onnx]
 # Optional loopback-only ONNX prompt-injection sidecar (zzq980308/shield-onnx-bi).
 enabled = false
@@ -56,6 +70,8 @@ pub struct PolicyFile {
     pub max_size: Option<u32>,
     pub bit_rate: Option<u32>,
     pub approval_timeout_secs: Option<u64>,
+    pub allowed_serials: Vec<String>,
+    pub devices: BTreeMap<String, DevicePolicySection>,
     pub extra_protected_packages: Vec<String>,
     pub approve_patterns: Vec<String>,
     pub onnx: OnnxPolicySection,
@@ -154,6 +170,9 @@ pub fn merge_policy_into_args(policy: &PolicyFile, args: &mut ServeArgs) {
     }
     if args.serial.is_none() {
         args.serial = policy.serial.clone();
+    }
+    if args.allowed_serials.is_empty() && !policy.allowed_serials.is_empty() {
+        args.allowed_serials = policy.allowed_serials.clone();
     }
     if args.scrcpy_server.is_none() {
         args.scrcpy_server = policy.scrcpy_server.clone();

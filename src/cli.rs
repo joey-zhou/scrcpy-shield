@@ -36,6 +36,7 @@ pub struct ServeArgs {
     pub bind: String,
     pub allow_lan: bool,
     pub serial: Option<String>,
+    pub allowed_serials: Vec<String>,
     pub scrcpy_server: Option<String>,
     pub virtual_display: Option<String>,
     pub start_app: Option<String>,
@@ -62,6 +63,7 @@ impl Default for ServeArgs {
             bind: DEFAULT_BIND.to_string(),
             allow_lan: false,
             serial: None,
+            allowed_serials: Vec::new(),
             scrcpy_server: None,
             virtual_display: None,
             start_app: None,
@@ -101,6 +103,7 @@ impl Default for McpArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoctorArgs {
     pub serial: Option<String>,
+    pub allowed_serials: Vec<String>,
     pub scrcpy_server: Option<String>,
     pub config_path: Option<String>,
     pub download: bool,
@@ -186,6 +189,13 @@ fn parse_serve(args: &[String]) -> Result<ServeArgs, String> {
             }
             "--serial" | "-s" => {
                 cfg.serial = Some(next_value(args, &mut i, "--serial")?);
+            }
+            "--allow-serial" => {
+                let raw = next_value(args, &mut i, "--allow-serial")?;
+                let valid = crate::policy::device::validate_device_serial(&raw)?;
+                if !cfg.allowed_serials.contains(&valid) {
+                    cfg.allowed_serials.push(valid);
+                }
             }
             "--scrcpy-server" => {
                 cfg.scrcpy_server = Some(next_value(args, &mut i, "--scrcpy-server")?);
@@ -281,6 +291,13 @@ fn parse_doctor(args: &[String]) -> Result<DoctorArgs, String> {
             "-h" | "--help" => return Err("HELP".to_string()),
             "--serial" | "-s" => {
                 cfg.serial = Some(next_value(args, &mut i, "--serial")?);
+            }
+            "--allow-serial" => {
+                let raw = next_value(args, &mut i, "--allow-serial")?;
+                let valid = crate::policy::device::validate_device_serial(&raw)?;
+                if !cfg.allowed_serials.contains(&valid) {
+                    cfg.allowed_serials.push(valid);
+                }
             }
             "--scrcpy-server" => {
                 cfg.scrcpy_server = Some(next_value(args, &mut i, "--scrcpy-server")?);
@@ -380,6 +397,9 @@ pub fn print_help() {
     println!("  --allow-lan                Explicitly allow non-loopback bind (Bearer Token remains mandatory)");
     println!(
         "  -s, --serial <SERIAL>      Target Android device serial (USB or host:port wireless ADB)"
+    );
+    println!(
+        "  --allow-serial <SERIAL>    Restrict control to allowlisted ADB serial(s) (repeatable, fail-closed)"
     );
     println!(
         "  --scrcpy-server <PATH>     Path to upstream scrcpy-server-v5.2 (or legacy v3.1) jar"

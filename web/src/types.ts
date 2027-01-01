@@ -4,6 +4,21 @@ export interface AdbDevice {
   model: string | null;
   product: string | null;
   device: string | null;
+  allowed?: boolean;
+  policy_label?: string | null;
+  read_only?: boolean;
+  has_policy_override?: boolean;
+}
+
+export interface ActiveDevicePolicyView {
+  serial: string;
+  label: string | null;
+  allowed: boolean;
+  read_only: boolean;
+  vault_rules: number;
+  custom_patterns: number;
+  approval_timeout_secs: number;
+  has_override: boolean;
 }
 
 export interface TargetBounds {
@@ -44,6 +59,7 @@ export interface SessionStatus {
 
 export interface PendingApprovalView {
   id: string;
+  serial?: string | null;
   action: string;
   x: number;
   y: number;
@@ -101,11 +117,33 @@ export interface StatusResponse {
   version: string;
   bind: string;
   vault_rules: number;
+  allowed_serials?: string[];
+  configured_device_policies?: number;
+  active_device_policy?: ActiveDevicePolicyView | null;
   scanner_model_id: string;
   scanner_active: boolean;
   session: SessionStatus | null;
   pending_approvals: PendingApprovalView[];
   recent_audit: AuditEntry[];
+}
+
+export interface TouchVisualEvent {
+  id: string;
+  source: string;
+  serial: string;
+  kind: "tap" | "long_press" | "swipe";
+  phase: "down" | "up";
+  x: number;
+  y: number;
+  x2: number | null;
+  y2: number | null;
+  screen_width: number;
+  screen_height: number;
+  down_at_ms: number;
+  up_at_ms: number | null;
+  duration_ms: number;
+  hold_visible_ms: number;
+  label: string | null;
 }
 
 export type ApprovalEvent =
@@ -118,4 +156,5 @@ export type ServerWsEvent =
   | { type: "vault_changed"; vault: VaultState }
   | { type: "approval"; event: ApprovalEvent }
   | { type: "audit"; entry: AuditEntry }
-  | { type: "ui_tree_updated"; ui_tree: PrunedUiTree | null };
+  | { type: "ui_tree_updated"; ui_tree: PrunedUiTree | null }
+  | { type: "touch"; event: TouchVisualEvent };
